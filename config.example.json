@@ -1,0 +1,13 @@
+{
+  "llm": {
+    "base_url": "https://your-llm-endpoint.example.com/v2",
+    "api_key": "YOUR_API_KEY_HERE",
+    "model": "your-model-name"
+  },
+  "persona_path": "chengcheng/persona.md",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8899
+  },
+  "quest_log": "chengcheng/quest_generation_log.jsonl"
+}

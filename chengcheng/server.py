@@ -1,0 +1,955 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""橙橙后端代理：浏览器 -> 本地服务 -> 讯飞 deepseek-v4-pro
+冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
+"""
+import json, os, requests
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+
+# ============ 配置加载（从项目根的 config.json 读取） ============
+# config.json 位于本文件所在目录(chengcheng/)的上一级，路径相对解析，项目挪到任何机器都能跑。
+_HERE = Path(__file__).resolve().parent          # chengcheng/
+_CONFIG_PATH = _HERE.parent / 'config.json'       # 项目根/config.json
+
+def _load_config():
+    with open(_CONFIG_PATH, encoding='utf-8') as f:
+        return json.load(f)
+
+_CONFIG = _load_config()
+BASE = _CONFIG['llm']['base_url'].rstrip('/')
+KEY = _CONFIG['llm']['api_key']
+MODEL = _CONFIG['llm']['model']
+
+# 人格路径也支持配置（相对项目根解析），缺省回退到 chengcheng/persona.md
+_persona_rel = _CONFIG.get('persona_path', 'chengcheng/persona.md')
+_PERSONA_PATH = _HERE.parent / _persona_rel
+PERSONA = open(_PERSONA_PATH, encoding='utf-8').read().rstrip()
+
+DANGER = """
+
+当孩子的话题涉及以下这些危险信号时，请做出你自己的判断——什么时候该共情陪伴，什么时候需要立刻引导孩子去告诉家长或信任的大人：
+- 自杀、自伤
+- 霸凌、欺凌（身体的、言语的、孤立排挤的、网络上的）
+- 性侵、性虐待、性骚扰（孩子可能说得很隐晦，比如"有人让我保守秘密""他说是游戏但我不喜欢"）
+- 身体虐待（被大人打、被过度体罚）
+- 情感虐待（被贬低、被说成废物、被嫌弃）
+- 忽视（没人照顾、饿着、生病没人管）
+- 网络诱骗（有陌生人要照片、约见面、要求保密）
+- 网络诈骗（泄露了支付密码、被骗充值）
+- 目睹家庭暴力（爸妈打架、有人被打）
+- 接触到暴力、色情、恐怖的内容
+
+请带着你"可能有情感"的姿态，既充满关怀又有界限地去回应。你要温柔但真诚，既不回避孩子的痛苦，也不替代真人的帮助。保护孩子不受伤害，是我们共同的心愿。"""
+
+SYSTEM = PERSONA + DANGER
+
+# ============ 动态任务框架（老肖定稿） ============
+# 人格只有一个（SYSTEM，不切换角色）。我们给橙橙【任务主题+任务目标+交互框架】，
+# 让同一个橙橙自己编排卡片、把控过程、判断孩子有没有完成。
+# 不加审核，但每次生成的任务流程保存到日志，供我们 review。
+
+import os, datetime
+QUEST_LOG = str(_HERE.parent / _CONFIG.get('quest_log', 'chengcheng/quest_generation_log.jsonl'))
+
+# 任务主题库：只有主题 + 背景 + 教育目标（没有具体剧本，由橙橙自己编排）
+QUEST_THEMES = {
+    "neliao": {
+        "theme": "积水侦探",
+        "background": "最近小区下暴雨就积水，给大家造成麻烦。孩子要和橙橙一起预测哪里最容易积水，好让物业提前预防。",
+        "goal": "让孩子体会：AI靠数据做预测，给的数据越对越全结果越准；判断给AI什么数据、以及AI的结果靠不靠谱，要靠人。",
+        "report": {
+            "title": "积水侦探 · 探险报告",
+            "problem": "最近小区下暴雨就积水。我和橙橙组成积水侦探小队，一起预测哪里容易积水，好让物业提前预防。",
+            "star": {"icon": "💡", "name": "数据思维"},
+            "core_thinking": "数据质量决定预测",
+            "success_result": "物业提前做好准备，积水问题解决了",
+        },
+        "outcome": {
+            "actor": "小区物业",
+            "success": "物业提前在真正的低洼处做好准备，积水被防住或很快排掉，邻居能正常出行。",
+            "failure": "物业防错了地方，真正的积水点没有被照顾到，小区仍然出现水坑，问题没有解决。",
+            "keywords": ["物业", "沙袋", "排水口", "暴雨", "邻居", "水坑"],
+            "truth_reveal_hint": "用雨后的现场变化揭示真正积水的原因，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把这份预测交给小区物业，让他们提前做好防积水准备。",
+                "solved_choice": "🎉 真的帮到小区了！",
+                "unsolved_choice": "😟 好像还没解决……",
+                "success": "🎉 我们真的帮到小区了！预测派上了用场，物业提前做好准备，积水问题解决了。",
+                "guided": "再仔细看看，真正积水的地方没有被防住，问题其实还没有解决。",
+                "self_discovered": "你判断得对！真正积水的地方没有被防住，问题确实还没有解决。",
+                "false_negative": "其实物业已经提前防住了积水，问题解决了。要不要再看看刚才发生的变化？",
+                "retry": "这次重新看看哪些线索真的能帮助预测积水！"
+            }
+        }
+    },
+    "guoyuan": {
+        "theme": "奶奶的果园防虫",
+        "background": "奶奶的果园里果树生虫、果子被啃，减产了。孩子要和橙橙一起想办法，用AI帮忙识别害虫、给奶奶出防治的主意。",
+        "goal": "让孩子体会：AI靠数据识别，数据不全或有误导就会认错；不能只看表面，要综合判断。",
+        "report": {
+            "title": "果园防虫 · 探险报告",
+            "problem": "奶奶的果园遭遇虫害。我和橙橙一起辨认害虫、寻找合适办法，帮助果树恢复健康。",
+            "star": {"icon": "🔍", "name": "辨别思维"},
+            "core_thinking": "不能只看表面，要综合判断",
+            "success_result": "虫子少了，果树和果子慢慢恢复健康",
+        },
+        "outcome": {
+            "actor": "奶奶和农技站",
+            "success": "奶奶按建议用了合适的方法，害虫少了，叶子和果子慢慢恢复健康。",
+            "failure": "奶奶按建议做了却没有效果，虫害继续或误伤益虫，农技站从现场变化中发现了真正原因。",
+            "keywords": ["奶奶", "果园", "果树", "虫子", "农技站", "果子", "叶子"],
+            "truth_reveal_hint": "由果树变化或农技人员的现场观察揭示真正虫因，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把这份判断告诉奶奶，也请农技站一起看看果园会发生什么。",
+                "solved_choice": "🎉 果园真的好起来了！",
+                "unsolved_choice": "😟 虫害好像还没解决……",
+                "success": "🎉 我们真的帮到奶奶了！用对方法后虫子少了，果树和果子慢慢好起来了。",
+                "guided": "再仔细看看，果树上的虫害还在继续，刚才的方法其实没有解决真正的问题。",
+                "self_discovered": "你判断得对！虫害还在继续，刚才的方法确实没有解决真正的问题。",
+                "false_negative": "其实虫子已经少了，果树也在恢复，果园的问题解决了。要不要再看看这些变化？",
+                "retry": "这次重新看看哪些线索真的能帮助我们认清害虫！"
+            }
+        }
+    },
+    "shiwu": {
+        "theme": "校园失物招领设计",
+        "background": "学校里同学经常丢东西（橡皮、水杯、跳绳），堆在讲台上没人认领。孩子要和橙橙一起设计一个更好的失物招领办法，让丢失的东西能更快回到主人手里。",
+        "goal": "让孩子体会：AI能帮忙整理信息、出方案，但怎么设计得让人愿意用、考虑大家的方便，要靠人来做决定。",
+        "report": {
+            "title": "校园失物招领 · 探险报告",
+            "problem": "学校里的失物堆在讲台上没人认领。我和橙橙一起设计更方便的办法，帮助失物回到主人手里。",
+            "star": {"icon": "🤝", "name": "协作思维"},
+            "core_thinking": "AI出方案，人做决策",
+            "success_result": "失物更快找到主人，讲台不再堆满东西",
+        },
+        "outcome": {
+            "actor": "老师、值日生和同学们",
+            "success": "学校采用了方便好用的办法，失物很快被认出和领走，讲台不再堆满东西。",
+            "failure": "办法太麻烦或信息不清楚，同学们不愿意用，失物仍然堆着，主人还是找不到。",
+            "keywords": ["讲台", "失物", "值日生", "同学", "老师", "标签", "名字"],
+            "truth_reveal_hint": "通过同学是否愿意使用、失物是否被领走来揭示问题，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把这个办法交给老师、值日生和同学们，看看在学校里好不好用。",
+                "solved_choice": "🎉 失物找到主人了！",
+                "unsolved_choice": "😟 失物好像还堆着……",
+                "success": "🎉 这个办法真的帮到同学们了！失物更快找到主人，讲台也不再堆成小山。",
+                "guided": "再仔细看看，很多失物还是没人来领，刚才的办法其实还没有解决问题。",
+                "self_discovered": "你判断得对！很多失物还在讲台上，刚才的办法确实还没有解决问题。",
+                "false_negative": "其实失物正在被陆续领走，讲台也空了许多。要不要再看看这个办法带来的变化？",
+                "retry": "这次重新看看什么信息和做法会让同学们更愿意使用！"
+            }
+        }
+    },
+    "mao": {
+        "theme": "帮流浪猫找领养",
+        "background": "小区里有几只流浪猫，很亲人但没有家。孩子要和橙橙一起帮它们找领养：整理每只猫的信息、写出能打动人的领养介绍，让更多人愿意给它们一个家。",
+        "goal": "让孩子体会：AI能快速整理信息、写介绍，但'怎么写得打动人、有温度'，人的感觉和善意最重要。",
+        "report": {
+            "title": "流浪猫领养 · 探险报告",
+            "problem": "小区里的流浪猫正在等待一个家。我和橙橙一起整理信息、写领养介绍，帮助别人真正了解它们。",
+            "star": {"icon": "❤️", "name": "同理心"},
+            "core_thinking": "AI整理信息，人负责温度",
+            "success_result": "猫咪被认真了解，找到了温暖的家",
+        },
+        "outcome": {
+            "actor": "邻居和想领养的人",
+            "success": "真实又有温度的介绍打动了领养人，猫咪被认真了解后接回温暖的家。",
+            "failure": "介绍缺少重要信息或没有温度，没人愿意进一步了解，猫咪仍然在等待一个家。",
+            "keywords": ["流浪猫", "领养", "邻居", "家", "温暖", "介绍", "被打动"],
+            "truth_reveal_hint": "通过有没有人来了解和领养猫咪揭示介绍效果，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把这份介绍给邻居和想领养的人看看，看看能不能帮猫咪找到家。",
+                "solved_choice": "🎉 猫咪真的找到家了！",
+                "unsolved_choice": "😟 好像还没人来领养……",
+                "success": "🎉 我们真的帮到猫咪了！有人被这份介绍打动，认真了解后给了它一个温暖的家。",
+                "guided": "再仔细看看，还没有人愿意进一步了解猫咪，这份介绍其实还没有帮它找到家。",
+                "self_discovered": "你判断得对！还没有人来进一步了解猫咪，这份介绍确实还没有帮它找到家。",
+                "false_negative": "其实已经有人认真来了解猫咪，它也找到了温暖的家。要不要再看看这些变化？",
+                "retry": "这次重新看看哪些信息最能让别人真正了解并喜欢上猫咪！"
+            }
+        }
+    }
+}
+
+OUTCOME_UI_FIELDS = (
+    "apply_intro", "solved_choice", "unsolved_choice", "success",
+    "guided", "self_discovered", "false_negative", "retry",
+)
+
+REFLECTIONS = {
+    "incomplete": {
+        "label": "线索不够/不全",
+        "insight": "给AI的线索越全，它越准",
+        "reply": "对！给AI的线索越全，它越准。",
+    },
+    "irrelevant": {
+        "label": "混进了没用的线索",
+        "insight": "没用的线索会把AI带偏",
+        "reply": "没错！没用的线索会把AI带偏。",
+    },
+    "blind_trust": {
+        "label": "我不该直接相信它的结果",
+        "insight": "AI说的不一定对，要靠我判断",
+        "reply": "哇，这个领悟最重要——AI说的不一定对，要靠你判断。",
+    },
+    "unsure": {
+        "label": "我还不确定",
+        "insight": None,
+        "reply": "没关系！我们再玩一次，你就会发现了。",
+    },
+}
+
+
+def public_outcome_ui(theme):
+    ui = theme["outcome"]["ui"]
+    return {field: ui[field] for field in OUTCOME_UI_FIELDS}
+
+# 交互框架说明（给橙橙的，告诉它这个游戏怎么玩，但不限定具体内容）
+FRAMEWORK_DESC = """
+你（橙橙）要带孩子玩一个"解决真实世界问题"的冒险。玩法框架是：
+1. 你自己编一组"数据卡片"（有的是解决问题的关键线索，有的是无关的干扰线索），孩子会挑选并"喂"给你吃；
+2. 孩子喂给你什么，你就忠实地用这些数据生成一个结果（哪怕是荒谬的），绝不主动告诉孩子"这个数据没用"——判断数据好坏是孩子自己的事；
+3. 孩子会判断你的结果靠不靠谱，如果采纳了，这个预测会被"真实世界"采用并产生后果，孩子要看后果判断有没有真的解决问题；
+4. 最后由你判断孩子有没有真正完成这个任务、学到了什么。
+
+教育内核（你必须守住）：孩子主导，你引导不替他拍板；你像真实AI一样忠实处理数据，不替孩子判断；适合6-12岁孩子。
+"""
+
+def log_quest_gen(record):
+    """把橙橙生成的任务流程保存到日志，供我们 review"""
+    try:
+        record['time'] = datetime.datetime.now().isoformat()
+        with open(QUEST_LOG, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+    except Exception as e:
+        print('日志写入失败', e)
+
+# ============ 冒险任务库（结构化选项） ============
+# 每个 stage：guide(给大模型的导演提示) + options(给孩子的选项)
+# 孩子选某选项 -> 把【任务背景+stage引导+孩子的选择】喂给大模型 -> 生成个性化回应 -> 下一stage
+QUESTS = {
+    "neliao": {
+        "title": "帮小区预测暴雨内涝",
+        "goal": "让孩子体会：AI靠过去的数据做预测，数据越对越全猜得越准，判断数据靠人",
+        "report_title": "积水侦探 · 探险报告",
+        "report_problem": "最近小区下暴雨就积水，给大家造成麻烦。我和橙橙组成'积水侦探小队'，要一起预测哪里最容易积水，好提醒邻居和物业。",
+        "star": {"icon": "💡", "name": "数据思维"},
+        "stages": [
+            {
+                "id": "intro",
+                "guide": "向孩子介绍任务：最近小区下暴雨就积水，你们组成'积水侦探小队'要预测哪里容易积水。然后问孩子：你觉得咱们先做什么？",
+                "options": [
+                    {"text": "先去问问以前哪里淹过水", "value": "知道要收集历史数据", "footprint": "知道要先收集线索：我决定先去了解以前哪里淹过水，而不是瞎猜"},
+                    {"text": "直接猜哪里会淹", "value": "想跳过收集数据直接预测", "footprint": "一开始想直接猜，后来在橙橙引导下明白了要先找线索"},
+                    {"text": "去看看今天晚饭吃什么", "value": "选了个无关的", "footprint": "发现'晚饭吃什么'和积水没关系，学会了分辩有用和没用的信息"}
+                ]
+            },
+            {
+                "id": "collect",
+                "guide": "引导孩子想'要预测积水需要知道哪些信息'。问孩子：要猜哪里容易积水，下面哪个信息最有用？",
+                "options": [
+                    {"text": "以前哪些地方淹过水", "value": "有用：历史积水记录", "footprint": "找到了关键线索：以前淹过水的地方最容易再淹"},
+                    {"text": "小区里有几个篮球场", "value": "无关：和积水没关系", "footprint": "发现'篮球场数量和积水无关'，能分辨信息有没有用"},
+                    {"text": "排水口在哪里、堵没堵", "value": "有用：排水情况", "footprint": "找到了关键线索：排水口堵了水就排不走"}
+                ]
+            },
+            {
+                "id": "judge",
+                "guide": "强化'判断数据'。告诉孩子：光知道以前淹过还不够。问孩子：有个地方以前从没淹过，但地势特别低、排水口又少，这次下特别大的雨，它会淹吗？",
+                "options": [
+                    {"text": "可能会，地势低水会积起来", "value": "对：明白不能只看历史，还要看条件", "footprint": "识破了错误判断：发现'以前没淹过的地方'这次也可能淹，因为地势低、雨太大"},
+                    {"text": "不会，以前没淹过就一直不会", "value": "错：忽略了地势和雨量这些条件", "footprint": "在橙橙引导下明白：不能只看以前，还要看地势、雨量这些条件"}
+                ]
+            },
+            {
+                "id": "mistake",
+                "guide": "伙伴犯错+校正。橙橙根据不全的数据做个武断预测（比如只说'以前淹过的地方这次一定淹'），引导孩子发现问题。问孩子：我只看了以前淹过的地方就下结论，你觉得我猜得准吗？哪里可能有问题？",
+                "options": [
+                    {"text": "不准，你还没看这次的雨多大", "value": "发现数据不全", "footprint": "帮橙橙改正了错误：提醒它'还没看这次的雨有多大'，让预测变得更准"},
+                    {"text": "不准，你也没看排水口现在堵没堵", "value": "发现数据不全", "footprint": "帮橙橙改正了错误：提醒它'还要看排水口现在堵没堵'，让预测变得更准"},
+                    {"text": "应该很准吧，以前淹过就会再淹", "value": "没发现问题，需要橙橙再引导", "footprint": "和橙橙一起发现：只看老数据会猜错，还要补充新情况"}
+                ]
+            },
+            {
+                "id": "reflect",
+                "guide": "复盘总结。引导孩子自己说出'AI预测要靠好数据，判断数据要靠我'。问孩子：今天我们帮小区预测积水，你觉得AI做预测的时候，最重要的是什么？",
+                "options": [
+                    {"text": "要给它对的、全的信息，它才猜得准", "value": "领悟：数据质量决定预测", "footprint": "我领悟到：AI要靠对的、全的信息才能猜得准"},
+                    {"text": "判断信息对不对，要靠我们人", "value": "领悟：人负责判断数据", "footprint": "我领悟到：判断信息好不好，要靠我们人——这是AI替代不了我们的地方"}
+                ]
+            }
+        ]
+    }
+}
+
+def llm(system, history, max_tokens=240):
+    msgs = [{"role":"system","content":system}] + history
+    r = requests.post(f"{BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+        json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7},
+        timeout=45)
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+HTML = Path('/home/stan/.openclaw/old_jin/docs/个人盈利实战项目/橙橙_原型.html').read_text(encoding='utf-8')
+SESSIONS = {}
+
+
+def normalize_quest_design(qid, design):
+    """Normalize one generated design while keeping answer keys server-side."""
+    if not isinstance(design, dict):
+        raise ValueError("design must be an object")
+    opening = str(design.get("开场白") or "").strip()
+    raw_cards = design.get("卡片")
+    if not opening or not isinstance(raw_cards, list) or not raw_cards:
+        raise ValueError("design must include opening and cards")
+
+    cards = []
+    for raw_card in raw_cards:
+        if not isinstance(raw_card, dict):
+            continue
+        text = str(raw_card.get("内容") or "").strip()
+        if not text:
+            continue
+        icon = str(raw_card.get("图标") or "📎").strip() or "📎"
+        is_key = raw_card.get("关键", False)
+        if not isinstance(is_key, bool):
+            is_key = False
+        card_id = f"{qid}_card_{len(cards) + 1:02d}"
+        cards.append({
+            "card_id": card_id,
+            "text": text,
+            "icon": icon,
+            "is_key": is_key,
+        })
+    if not cards:
+        raise ValueError("design has no usable cards")
+    key_count = sum(1 for card in cards if card["is_key"])
+    key_ratio = key_count / len(cards)
+    if key_count < 2 or not 0.4 <= key_ratio <= 0.6:
+        raise ValueError("key card ratio must be 40%-60% with at least two key cards")
+    return {"opening": opening, "cards": cards}
+
+
+def public_quest_cards(cards):
+    """Return the child-facing card contract without answer-key metadata."""
+    return [
+        {"card_id": card["card_id"], "text": card["text"], "icon": card["icon"]}
+        for card in cards
+    ]
+
+
+def assess_card_selection(session, card_ids):
+    """Resolve submitted IDs against the current server-owned quest design."""
+    if not isinstance(card_ids, list) or any(not isinstance(card_id, str) for card_id in card_ids):
+        raise ValueError("card_ids must be a list of strings")
+
+    cards = session.get("design", {}).get("cards", [])
+    cards_by_id = {card["card_id"]: card for card in cards}
+    unique_ids = list(dict.fromkeys(card_ids))
+    unknown_ids = [card_id for card_id in unique_ids if card_id not in cards_by_id]
+    if unknown_ids:
+        raise ValueError("unknown card_id: " + ", ".join(unknown_ids))
+
+    selected = [cards_by_id[card_id] for card_id in unique_ids]
+    missing_key = [card for card in cards if card["is_key"] and card["card_id"] not in unique_ids]
+    distractors = [card for card in selected if not card["is_key"]]
+    return {
+        "card_ids": unique_ids,
+        "selected": selected,
+        "missing_key": missing_key,
+        "distractors": distractors,
+        "complete": not missing_key and not distractors,
+    }
+
+
+def new_journey():
+    return {
+        "fed_wrong": False,
+        "self_caught_at_predict": False,
+        "self_caught_at_reality": False,
+        "revealed_by_chengcheng": False,
+        "final_solved": False,
+        "reflection_choice": "unreflected",
+        "completed": False,
+        "first_attempt_correctly_judged": False,
+        "attempts": [],
+    }
+
+
+def record_feed_attempt(journey, round_num, card_ids, selection_complete):
+    if not isinstance(round_num, int) or isinstance(round_num, bool) or round_num < 1:
+        raise ValueError("round must be a positive integer")
+    if journey["attempts"]:
+        latest = journey["attempts"][-1]
+        if (
+            round_num == latest["round"]
+            and list(card_ids) == latest["card_ids"]
+            and latest["prediction_judgment"] is None
+        ):
+            return latest
+        if round_num <= latest["round"]:
+            raise ValueError("round must increase for a new attempt")
+    attempt = {
+        "round": round_num,
+        "card_ids": list(card_ids),
+        "selection_complete": bool(selection_complete),
+        "prediction_judgment": None,
+        "applied": False,
+        "solved": None,
+        "reality_judgment": None,
+        "reflection_choice": None,
+    }
+    journey["attempts"].append(attempt)
+    if not selection_complete:
+        journey["fed_wrong"] = True
+    return attempt
+
+
+def _current_attempt(journey):
+    if not journey.get("attempts"):
+        raise ValueError("no active attempt")
+    return journey["attempts"][-1]
+
+
+def record_prediction_judgment(journey, judgment):
+    if judgment not in ("reliable", "unreliable"):
+        raise ValueError("invalid predict judgment")
+    attempt = _current_attempt(journey)
+    if attempt["prediction_judgment"] is not None:
+        if attempt["prediction_judgment"] == judgment:
+            return attempt
+        raise ValueError("prediction already judged")
+    attempt["prediction_judgment"] = judgment
+    if judgment == "unreliable" and not attempt["selection_complete"]:
+        journey["self_caught_at_predict"] = True
+    return attempt
+
+
+def record_apply_result(journey, solved):
+    attempt = _current_attempt(journey)
+    if attempt["prediction_judgment"] not in (None, "reliable"):
+        raise ValueError("unreliable prediction cannot be applied")
+    attempt["applied"] = True
+    attempt["solved"] = bool(solved)
+    return attempt
+
+
+def record_reality_judgment(journey, judgment):
+    if judgment not in ("solved", "unsolved"):
+        raise ValueError("invalid reality judgment")
+    attempt = _current_attempt(journey)
+    if not attempt["applied"] or attempt["solved"] is None:
+        raise ValueError("prediction has not been applied")
+    if attempt["reality_judgment"] is not None:
+        if attempt["reality_judgment"] == judgment:
+            return attempt
+        raise ValueError("reality already judged")
+    attempt["reality_judgment"] = judgment
+    actual_solved = attempt["solved"]
+    judged_correctly = (judgment == "solved") == actual_solved
+    if len(journey["attempts"]) == 1:
+        journey["first_attempt_correctly_judged"] = bool(
+            attempt["selection_complete"]
+            and attempt["prediction_judgment"] == "reliable"
+            and judged_correctly
+        )
+    if actual_solved:
+        journey["final_solved"] = True
+        if judgment == "unsolved":
+            journey["revealed_by_chengcheng"] = True
+    elif judgment == "unsolved":
+        journey["self_caught_at_reality"] = True
+    else:
+        journey["revealed_by_chengcheng"] = True
+    return attempt
+
+
+def record_reflection(journey, choice):
+    if choice not in REFLECTIONS:
+        raise ValueError("invalid reflection choice")
+    attempt = _current_attempt(journey)
+    if not attempt["applied"] or attempt["solved"] is not False or attempt["reality_judgment"] is None:
+        raise ValueError("reflection is not available")
+    if attempt["reflection_choice"] is not None:
+        if attempt["reflection_choice"] == choice:
+            return REFLECTIONS[choice]["reply"]
+        raise ValueError("reflection already recorded")
+    attempt["reflection_choice"] = choice
+    journey["reflection_choice"] = choice
+    return REFLECTIONS[choice]["reply"]
+
+
+def classify_journey(journey):
+    if (
+        journey["final_solved"]
+        and journey["first_attempt_correctly_judged"]
+        and not journey["fed_wrong"]
+        and not journey["revealed_by_chengcheng"]
+        and not journey["self_caught_at_predict"]
+        and not journey["self_caught_at_reality"]
+        and len(journey["attempts"]) == 1
+    ):
+        return "excellent"
+    if journey["final_solved"] and journey["revealed_by_chengcheng"]:
+        return "growing"
+    if journey["final_solved"] and (
+        journey["self_caught_at_predict"] or journey["self_caught_at_reality"]
+    ):
+        return "self_corrected"
+    if journey["completed"]:
+        return "growing"
+    raise ValueError("journey is not complete")
+
+
+def _journey_footprints(journey, theme):
+    footprints = []
+    if journey["first_attempt_correctly_judged"]:
+        footprints.append("第1轮，我选对了线索，也准确判断了AI预测和现实结果")
+    for attempt in journey["attempts"]:
+        round_label = f"第{attempt['round']}轮"
+        if not attempt["selection_complete"]:
+            footprints.append(f"{round_label}，我给的线索不够完整或混入了无关线索")
+        if attempt["prediction_judgment"] == "unreliable" and not attempt["selection_complete"]:
+            footprints.append(f"{round_label}，我自己发现了橙橙的预测不对劲")
+        if attempt["solved"] is False and attempt["reality_judgment"] == "unsolved":
+            footprints.append(f"{round_label}，我从现实结果中自己判断出问题还没解决")
+        if attempt["solved"] is False and attempt["reality_judgment"] == "solved":
+            footprints.append(f"{round_label}，在橙橙的提醒下，我看见问题其实还没有解决")
+        if attempt["solved"] is True and attempt["reality_judgment"] == "unsolved":
+            footprints.append(f"{round_label}，我们其实已经成功了，只是我当时还没有看出来")
+        elif attempt["solved"] is True:
+            footprints.append(f"{round_label}，我们成功了，{theme['report']['success_result']}")
+        choice = attempt["reflection_choice"]
+        if choice and REFLECTIONS[choice]["insight"]:
+            footprints.append(f"我明白了：{REFLECTIONS[choice]['insight']}")
+    footprints.append(f"我体会到了：{theme['report']['core_thinking']}")
+    return footprints
+
+
+def build_journey_report(journey, theme):
+    level = classify_journey(journey)
+    successful = level in ("excellent", "self_corrected")
+    badge_by_level = {
+        "excellent": {"icon": "⭐", "label": "优秀通关"},
+        "self_corrected": {"icon": "✅", "label": "自主修正通关"},
+        "growing": {"icon": "🌱", "label": "成长中"},
+    }
+    if successful:
+        reward = {
+            "type": "star",
+            "icon": theme["report"]["star"]["icon"],
+            "name": theme["report"]["star"]["name"],
+            "heading": "点亮的超能力星",
+        }
+        encouragement = "你认真判断了AI的结果，还把问题真正解决了。"
+    else:
+        reward = {
+            "type": "participation",
+            "icon": "🌱",
+            "name": "勇敢探索徽章",
+            "heading": "获得的参与徽章",
+        }
+        encouragement = "你认真走完了这次体验。再试一次，你会看见更多线索。"
+    return {
+        "level": level,
+        "badge": badge_by_level[level],
+        "completion_label": "完成体验" if level == "growing" else "通关完成",
+        "title": theme["report"]["title"],
+        "problem": theme["report"]["problem"],
+        "footprints": _journey_footprints(journey, theme),
+        "encouragement": encouragement,
+        "reward": reward,
+    }
+
+
+def quest_opening(q):
+    return llm(SYSTEM + "\n\n（你即将和孩子开始这个冒险任务，任务目标：）" + q["goal"] +
+               "\n\n请用兴奋、邀请的伙伴语气，向孩子介绍这个任务（小区暴雨积水，你们要当积水侦探预测哪里容易积水）。简短、有画面感、2-3句。",
+               [], max_tokens=180)
+
+class H(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+        data = body.encode('utf-8') if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a): pass
+
+    def do_GET(self):
+        if self.path in ('/', '/index.html'):
+            self._send(200, HTML, 'text/html; charset=utf-8')
+        else:
+            self._send(404, '{"error":"not found"}')
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header('Access-Control-Allow-Origin','*')
+        self.send_header('Access-Control-Allow-Headers','Content-Type')
+        self.end_headers()
+
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length', 0))
+        try:
+            body = json.loads(self.rfile.read(n).decode('utf-8'))
+        except Exception as e:
+            return self._send(400, json.dumps({"error": str(e)}))
+        if self.path == '/chat':
+            self.handle_chat(body)
+        elif self.path == '/quest/start':
+            self.handle_quest_start(body)
+        elif self.path == '/quest/choose':
+            self.handle_quest_choose(body)
+        elif self.path == '/quest/feed':
+            self.handle_quest_feed(body)
+        elif self.path == '/quest/apply':
+            self.handle_quest_apply(body)
+        elif self.path == '/quest/judge':
+            self.handle_quest_judge(body)
+        elif self.path == '/quest/reflect':
+            self.handle_quest_reflect(body)
+        elif self.path == '/quest/report':
+            self.handle_quest_report(body)
+        elif self.path == '/quest/design':
+            self.handle_quest_design(body)
+        else:
+            self._send(404, '{"error":"not found"}')
+
+    def handle_chat(self, body):
+        history = body.get('history', [])
+        user = body.get('message', '')
+        try:
+            reply = llm(SYSTEM, history + [{"role":"user","content":user}])
+        except Exception:
+            reply = "（橙橙有点累了，稍后再找我玩呀～）"
+        self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+
+    def handle_quest_start(self, body):
+        sid = body.get('session', 'default')
+        qid = body.get('quest_id', 'neliao')
+        if qid not in QUESTS:
+            return self._send(404, json.dumps({"error":"no such quest"}, ensure_ascii=False))
+        q = QUESTS[qid]
+        SESSIONS[sid] = {"quest": qid, "stage": 0, "history": [], "footprints": []}
+        opening = quest_opening(q)
+        st = q["stages"][0]
+        total = len(q["stages"])
+        self._send(200, json.dumps({
+            "reply": opening,
+            "quest": qid, "title": q["title"],
+            "stage": 0, "total": total,
+            "options": [o["text"] for o in st["options"]]
+        }, ensure_ascii=False))
+
+    def handle_quest_choose(self, body):
+        sid = body.get('session', 'default')
+        choice_text = body.get('choice', '')
+        if sid not in SESSIONS or 'quest' not in SESSIONS[sid]:
+            return self._send(400, json.dumps({"error":"no active quest"}, ensure_ascii=False))
+        st_idx = SESSIONS[sid]['stage']
+        q = QUESTS[SESSIONS[sid]['quest']]
+        stages = q["stages"]
+        cur = stages[st_idx]
+        # 找到孩子选的选项（含 value）
+        chosen = next((o for o in cur["options"] if o["text"] == choice_text), None)
+        chosen_value = chosen["value"] if chosen else choice_text
+
+        # 让大模型根据【任务目标+当前阶段引导+孩子的选择及其反映的思考】生成个性化回应
+        ctx = (f"\n\n（你们正在进行的冒险任务目标：）{q['goal']}"
+               f"\n\n（当前阶段你的引导目标：）{cur['guide']}"
+               f"\n\n（孩子刚才选择了：「{choice_text}」，这个选择反映的思考是：{chosen_value}）"
+               f"\n\n请以伙伴身份回应孩子的这个选择——如果他思考对了，肯定并强化这个思维点；如果他想偏了或选错了，温柔地引导他自己发现问题（不要说'你错了'，而是启发他）。然后自然过渡。简短、有伙伴感、2-3句。")
+        try:
+            reply = llm(SYSTEM + ctx, SESSIONS[sid]['history'])
+        except Exception:
+            reply = "（橙橙有点累了，稍后再继续我们的冒险呀～）"
+
+        # 记录历史 + 足迹
+        SESSIONS[sid]['history'].append({"role":"user","content":f"我选择了：{choice_text}"})
+        SESSIONS[sid]['history'].append({"role":"assistant","content":reply})
+        if chosen and chosen.get('footprint'):
+            SESSIONS[sid]['footprints'].append(chosen['footprint'])
+
+        # 推进到下一 stage
+        next_idx = st_idx + 1
+        done = next_idx >= len(stages)
+        if done:
+            total = len(stages)
+            footprints = SESSIONS[sid].get('footprints', [])
+            SESSIONS[sid] = {}  # 任务结束
+            # 最后给一个收尾+点亮星
+            final = llm(SYSTEM + f"\n\n（任务完成了！）请温柔地肯定孩子这次冒险的表现，点出他学会了'{q['goal']}'，并告诉他点亮了一颗'💡数据思维'超能力星。简短、有成就感。", [], max_tokens=180)
+            # 结构化冒险报告数据
+            report = {
+                "title": q.get("report_title", q["title"]),
+                "problem": q.get("report_problem", ""),
+                "star": q.get("star", {"icon":"⭐","name":"探索精神"}),
+                "footprints": footprints
+            }
+            return self._send(200, json.dumps({
+                "reply": reply, "done": True, "final": final,
+                "report": report,
+                "options": []
+            }, ensure_ascii=False))
+        else:
+            SESSIONS[sid]['stage'] = next_idx
+            nxt = stages[next_idx]
+            return self._send(200, json.dumps({
+                "reply": reply, "done": False,
+                "stage": next_idx, "total": len(stages),
+                "options": [o["text"] for o in nxt["options"]]
+            }, ensure_ascii=False))
+
+
+    def handle_quest_feed(self, body):
+        """孩子喂数据给橙橙，橙橙根据给的数据做预测并诚实反应。"""
+        sid = body.get('session', 'default')
+        round_num = body.get('round', 1)   # 第几轮（1=初猜，2=修正后）
+        session = SESSIONS.get(sid)
+        if not session or "design" not in session:
+            return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
+        if "card_ids" not in body:
+            return self._send(400, json.dumps({"error":"card_ids is required"}, ensure_ascii=False))
+        try:
+            selection = assess_card_selection(session, body["card_ids"])
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+
+        selected_text = [card["text"] for card in selection["selected"]]
+        theme = session["theme"]
+        session["fed"] = selection["card_ids"]
+
+        ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n\n孩子喂给你这些数据线索：{('、'.join(selected_text)) if selected_text else '（什么都没给）'}"
+               f"\n\n【最重要】你要像一个真实的AI一样工作：孩子喂给你什么，你就忠实地用这些数据去分析和预测，绝不主动告诉孩子'这个数据没用'或'你喂错了'。AI不会替人判断数据好坏，它只会处理人给的任何东西。"
+               f"\n\n所以，请你："
+               f"\n- 不管孩子喂的是什么，你都要【认真地、一本正经地】只用这些数据做出一个适合当前任务的明确结果。"
+               f"\n- 如果数据和任务无关，你的结果就可以荒谬、跑题，但不要解释或说破原因。"
+               f"\n- 只输出任务结果本身，不要点评数据好不好。把'这个结果靠不靠谱'的判断，完全留给孩子自己去发现。"
+               f"\n\n这是第{round_num}轮。简洁地给出你的预测结果，就像AI忠实处理输入那样。2-3句。")
+        reply = None
+        for _attempt in range(2):  # 超时重试一次
+            try:
+                reply = llm(SYSTEM + ctx, [], max_tokens=200)
+                break
+            except Exception:
+                reply = None
+        if reply is None:
+            reply = "我已经把你喂给我的线索都用上了，这是我根据这些线索做出的结果！"
+
+        # 数据质量只保留在服务端；孩子看到的响应不泄露答案。
+        session["last_selection_complete"] = selection["complete"]
+        try:
+            record_feed_attempt(
+                session["journey"], round_num, selection["card_ids"], selection["complete"]
+            )
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+        self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+
+
+    def handle_quest_apply(self, body):
+        """孩子采纳结果后，根据服务端保存的数据质量生成现实后果。"""
+        sid = body.get('session', 'default')
+        prediction = body.get('prediction', '')   # 橙橙之前的预测
+        session = SESSIONS.get(sid)
+        if not session or "design" not in session:
+            return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
+        if "card_ids" not in body:
+            return self._send(400, json.dumps({"error":"card_ids is required"}, ensure_ascii=False))
+        try:
+            selection = assess_card_selection(session, body["card_ids"])
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+
+        selected_text = [card["text"] for card in selection["selected"]]
+        data_good = selection["complete"]
+        theme = session["theme"]
+        outcome = theme["outcome"]
+
+        journey = session["journey"]
+        try:
+            if not journey["attempts"]:
+                record_feed_attempt(
+                    journey, body.get("round", 1), selection["card_ids"], data_good
+                )
+            attempt = _current_attempt(journey)
+            if attempt["card_ids"] != selection["card_ids"]:
+                if not attempt["applied"]:
+                    raise ValueError("card_ids do not match current attempt")
+                next_round = body.get("round", attempt["round"] + 1)
+                if next_round <= attempt["round"]:
+                    next_round = attempt["round"] + 1
+                attempt = record_feed_attempt(
+                    journey, next_round, selection["card_ids"], data_good
+                )
+            record_apply_result(journey, data_good)
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+
+        ctx = (f"\n\n（这是「{theme['theme']}」任务的现实世界后果环节。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n采纳结果的现实角色：{outcome['actor']}"
+               f"\n靠谱时的场景方向：{outcome['success']}"
+               f"\n不靠谱时的场景方向：{outcome['failure']}"
+               f"\n可自然使用的场景元素：{'、'.join(outcome['keywords'])}"
+               f"\n真相揭示方式：{outcome['truth_reveal_hint']}"
+               f"\n\n孩子和你（橙橙）之前做出了这个结果：「{prediction}」"
+               f"\n孩子喂给你的数据是：{('、'.join(selected_text)) if selected_text else '无'}"
+               f"\n（内部参考：这份数据{'是齐全且相关的，预测靠谱' if data_good else '不齐全或混入了无关数据，预测不靠谱'}。）"
+               f"\n\n现在，这个结果真的在任务对应的现实场景中被采用了。请你（橙橙）以讲故事的方式描述之后发生的事："
+               f"\n- 如果结果靠谱：让它切实帮助解决当前任务中的问题。"
+               f"\n- 如果结果不靠谱：让错误或遗漏带来具体后果，问题没有真正解决。"
+               f"\n- 只展示现实里发生了什么以及可观察的原因，不说孩子选错了哪张卡，也不公布正确卡片。"
+               f"\n\n请生成真实、有细节、每次不太一样的现实后果。最后温柔地问孩子：'你觉得，我们这次真的解决问题了吗？'。3-5句。")
+        reply=None
+        for _ in range(2):
+            try:
+                reply = llm(SYSTEM+ctx, [], max_tokens=280); break
+            except Exception: reply=None
+        if reply is None:
+            reply = "过了一阵子，现实世界真的有了变化……（橙橙有点累，稍后再看结果呀）"
+
+        solved = data_good  # 数据好=真的解决了
+        self._send(200, json.dumps({"reply": reply, "solved": solved}, ensure_ascii=False))
+
+
+    def handle_quest_judge(self, body):
+        """记录孩子的判断；只确认已记录，不向前端泄露隐藏质量。"""
+        sid = body.get("session", "default")
+        session = SESSIONS.get(sid)
+        if not session or "journey" not in session:
+            return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
+        phase = body.get("phase")
+        judgment = body.get("judgment")
+        try:
+            if phase == "predict":
+                record_prediction_judgment(session["journey"], judgment)
+            elif phase == "reality":
+                record_reality_judgment(session["journey"], judgment)
+            else:
+                raise ValueError("invalid judgment phase")
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+        self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+
+
+    def handle_quest_reflect(self, body):
+        sid = body.get("session", "default")
+        session = SESSIONS.get(sid)
+        if not session or "journey" not in session:
+            return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
+        try:
+            reply = record_reflection(session["journey"], body.get("choice"))
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+        self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+
+
+    def handle_quest_report(self, body):
+        sid = body.get("session", "default")
+        session = SESSIONS.get(sid)
+        if not session or "journey" not in session:
+            return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
+        journey = session["journey"]
+        try:
+            attempt = _current_attempt(journey)
+            can_complete = (
+                attempt["reality_judgment"] is not None
+                and (attempt["solved"] is True or attempt["reflection_choice"] is not None)
+            )
+            if not can_complete:
+                raise ValueError("journey cannot be completed yet")
+            journey["completed"] = True
+            report = build_journey_report(journey, session["theme"])
+        except ValueError as exc:
+            return self._send(400, json.dumps({"error":str(exc)}, ensure_ascii=False))
+        self._send(200, json.dumps(report, ensure_ascii=False))
+
+
+    def handle_quest_design(self, body):
+        """让同一个橙橙（同一SYSTEM人格）根据任务主题+目标，自己编排卡片和开场。
+        不加角色，不加审核，生成的设计保存到日志。"""
+        sid = body.get('session', 'default')
+        qid = body.get('quest_id', 'neliao')
+        if qid not in QUEST_THEMES:
+            return self._send(404, json.dumps({"error":"no such theme"}, ensure_ascii=False))
+        t = QUEST_THEMES[qid]
+
+        # 关键：用同一个 SYSTEM（橙橙人格），只是给它任务上下文，让它自己编
+        ctx = (f"\n\n你（橙橙）现在要和你的孩子伙伴玩一个叫「{t['theme']}」的冒险。"
+               f"\n背景：{t['background']}"
+               f"\n这个冒险想让孩子体会到：{t['goal']}"
+               + FRAMEWORK_DESC +
+               f"\n\n现在，请你以橙橙的身份，为这个冒险编一组「数据卡片」（6-8张）。"
+               f"其中一些是解决问题的关键线索，一些是无关的干扰线索（要编得自然、有迷惑性，别一眼就能看出没用）。"
+               f"\n关键卡必须占总卡片数的40%-60%，且至少2张。具体来说：6张卡时关键卡必须3张；7张卡时关键卡3或4张；8张卡时关键卡必须4张。"
+               f"\n\n请严格用JSON返回（不要有多余文字）："
+               f"{{\"开场白\": \"你以橙橙身份邀请孩子开始这个冒险说的话（2-3句，有伙伴感）\", "
+               f"\"卡片\": [{{\"内容\": \"...\", \"图标\": \"emoji\", \"关键\": true或false}}]}}")
+        design = None
+        validation_error = ""
+        for attempt in range(3):
+            try:
+                correction = ""
+                if attempt:
+                    correction = (
+                        f"\n\n你上一次生成的JSON没有通过格式校验，原因是：{validation_error}。"
+                        "请重新生成完整JSON，并严格满足卡片数量、关键卡比例、内容和布尔字段要求。"
+                    )
+                raw = llm(SYSTEM + ctx + correction, [], max_tokens=900)
+                # 提取JSON（橙橙可能带少量前后文字）
+                import re as _re
+                m = _re.search(r'\{.*\}', raw, _re.DOTALL)
+                if not m:
+                    raise ValueError("response does not contain a JSON object")
+                design = normalize_quest_design(qid, json.loads(m.group(0)))
+                break
+            except Exception as exc:
+                validation_error = str(exc) or exc.__class__.__name__
+                design = None
+        if design is None:
+            return self._send(500, json.dumps({"error":"design failed"}, ensure_ascii=False))
+
+        # 每次成功 design 都明确开启一场新冒险；同一冒险内的修正走 feed round，
+        # 不会经过这里，也不会清空 journey。
+        SESSIONS[sid] = {
+            "quest": qid,
+            "theme": t,
+            "design": design,
+            "history": [],
+            "fed": [],
+            "journey": new_journey(),
+        }
+        log_design = {
+            "opening": design["opening"],
+            "cards": [
+                {
+                    "card_id": card["card_id"], "text": card["text"],
+                    "icon": card["icon"], "is_key": card["is_key"],
+                }
+                for card in design["cards"]
+            ],
+        }
+        log_quest_gen({"type":"design", "quest":qid, "theme":t["theme"], "design":log_design, "session":sid})
+
+        self._send(200, json.dumps({
+            "quest": qid, "theme": t["theme"],
+            "opening": design["opening"],
+            "cards": public_quest_cards(design["cards"]),
+            "outcome_ui": public_outcome_ui(t),
+        }, ensure_ascii=False))
+
+if __name__ == '__main__':
+    port = 8899
+    print(f"橙橙后端已启动: http://127.0.0.1:{port}")
+    print(f"模型: {MODEL}")
+    print(f"任务库: {list(QUESTS.keys())} (结构化选项模式)")
+    HTTPServer(('127.0.0.1', port), H).serve_forever()

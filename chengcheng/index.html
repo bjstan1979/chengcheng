@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>橙橙 - 你的AI小伙伴</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; overflow:hidden; }
+  body { background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); display:flex; flex-direction:column; user-select:none; }
+
+  .stage { flex:1; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; padding:16px; overflow-y:auto; }
+
+  /* 伙伴（真实吉祥物形象） */
+  .buddy { position:relative; cursor:pointer; animation:float 3s ease-in-out infinite; transition:transform .2s; }
+  .buddy:active { transform:scale(.95); }
+  @keyframes float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-12px)} }
+  .buddy img { width:230px; height:230px; border-radius:50%; object-fit:cover; box-shadow:0 16px 40px rgba(255,122,61,.3); border:6px solid #fff; }
+  .buddy.talking img { animation:bob .35s infinite alternate; }
+  @keyframes bob { from{transform:scale(1)} to{transform:scale(1.05)} }
+
+  /* 气泡 */
+  .bubble { position:relative; background:#fff; border-radius:24px; padding:20px 26px; max-width:560px; min-width:300px; box-shadow:0 8px 30px rgba(230,120,50,.25); font-size:23px; color:#5A3A28; line-height:1.55; text-align:center; margin-bottom:22px; opacity:0; transition:opacity .3s; }
+  .bubble.show { opacity:1; }
+  .bubble::after { content:''; position:absolute; top:100%; left:50%; transform:translateX(-50%); border:15px solid transparent; border-top-color:#fff; }
+
+  /* 选项按钮（冒险选择） */
+  .choices { display:flex; flex-direction:column; gap:12px; width:100%; max-width:480px; margin-top:20px; }
+  .choice { background:#fff; border:3px solid #FFD0B0; border-radius:20px; padding:18px 22px; font-size:21px; color:#5A3A28; cursor:pointer; text-align:center; box-shadow:0 4px 14px rgba(230,120,50,.12); transition:all .15s; }
+  .choice:active { transform:scale(.97); background:#FFF0E4; }
+  .choice.primary { background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; border-color:transparent; font-weight:700; }
+
+  .tap-hint { position:absolute; bottom:6px; color:#C78B62; font-size:15px; opacity:.7; }
+
+  /* ===== 冒险报告 ===== */
+  .report-overlay { position:fixed; inset:0; background:rgba(255,243,232,.98); z-index:50; display:none; overflow-y:auto; padding:30px 20px; }
+  .report-overlay.show { display:flex; flex-direction:column; align-items:center; }
+  .report-card { background:#fff; border-radius:32px; max-width:640px; width:100%; padding:40px 36px; box-shadow:0 20px 60px rgba(255,122,61,.25); }
+  .report-badge { text-align:center; }
+  .report-badge .medal { font-size:80px; display:inline-block; animation:bounceIn .6s; }
+  @keyframes bounceIn { 0%{transform:scale(0)} 70%{transform:scale(1.2)} 100%{transform:scale(1)} }
+  .report-title { font-size:30px; color:#5A3A28; font-weight:800; text-align:center; margin-top:12px; }
+  .report-done { text-align:center; color:#E8763A; font-size:17px; font-weight:600; margin-top:6px; }
+  .report-section { margin-top:28px; }
+  .report-section h3 { font-size:19px; color:#E8763A; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
+  .report-problem { background:#FFF3E8; border-radius:16px; padding:18px 20px; font-size:17px; color:#5A3A28; line-height:1.6; }
+  .foot-item { display:flex; gap:12px; padding:12px 0; border-bottom:1px dashed #FFE0CC; font-size:16px; color:#5A3A28; line-height:1.5; }
+  .foot-item:last-child { border-bottom:none; }
+  .foot-item .check { color:#4CAF50; font-weight:800; flex-shrink:0; }
+  .star-box { background:linear-gradient(135deg,#FFF3D6,#FFE8B0); border-radius:16px; padding:20px; text-align:center; }
+  .star-box .icon { font-size:44px; }
+  .star-box .name { font-size:20px; font-weight:800; color:#B8860B; margin-top:6px; }
+  .report-learn { background:#F0F7FF; border-radius:16px; padding:18px 20px; font-size:16px; color:#3A4A5A; line-height:1.7; }
+  .report-btn { display:block; width:100%; margin-top:28px; background:linear-gradient(135deg,#FF9A56,#FF7A3D); border:none; border-radius:20px; padding:18px; color:#fff; font-size:20px; font-weight:700; cursor:pointer; }
+  .report-btn:active { transform:scale(.98); }
+
+  /* ===== 喂数据卡片 ===== */
+  .feed-area { width:100%; max-width:640px; margin-top:14px; }
+  .feed-zone { background:rgba(255,255,255,.6); border:3px dashed #FFB25E; border-radius:20px; min-height:76px; padding:12px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:center; margin-bottom:14px; }
+  .feed-zone .hint { color:#C78B62; font-size:16px; }
+  .feed-zone .feed-btn { background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; border:none; border-radius:16px; padding:12px 28px; font-size:19px; font-weight:700; cursor:pointer; }
+  .cards-pool { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; }
+  .data-card { background:#fff; border:3px solid #FFD0B0; border-radius:16px; padding:14px 18px; font-size:17px; color:#5A3A28; cursor:pointer; box-shadow:0 4px 12px rgba(230,120,50,.12); transition:all .18s; text-align:center; }
+  .data-card:active { transform:scale(.95); }
+  .data-card.fed { background:#FFE8D6; border-color:#FF7A3D; opacity:.9; }
+  .data-card .ico { font-size:26px; display:block; margin-bottom:4px; }
+  .feed-actions { display:flex; gap:10px; justify-content:center; margin-top:12px; }
+  .btn-secondary { background:#fff; border:2px solid #FFD0B0; color:#C78B62; border-radius:16px; padding:10px 20px; font-size:15px; cursor:pointer; }
+
+  /* ===== 橙橙吃东西动画 ===== */
+  .buddy.eating img { animation:chomp .4s 3; }
+  @keyframes chomp { 0%,100%{transform:scale(1)} 50%{transform:scale(1.1,.9)} }
+  .buddy.yuck img { animation:shake .4s 2; filter:hue-rotate(90deg) saturate(.6); }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }
+  .buddy.yummy img { animation:happy .5s 2; }
+  @keyframes happy { 0%,100%{transform:translateY(0) scale(1)} 50%{transform:translateY(-12px) scale(1.05)} }
+  /* 卡片飞入动画 */
+  @keyframes flyIn { from{transform:scale(.3) translateY(30px);opacity:0} to{transform:scale(1) translateY(0);opacity:1} }
+  .data-card.fed { animation:flyIn .3s; }
+
+  /* 输入区 */
+  .input-area { width:100%; max-width:640px; padding:14px 20px 24px; display:flex; gap:12px; }
+  .input-area input { flex:1; border:none; outline:none; background:rgba(255,255,255,.92); border-radius:28px; padding:18px 26px; font-size:21px; color:#5A3A28; box-shadow:0 4px 16px rgba(230,120,50,.15); }
+  .input-area input::placeholder { color:#C7A08A; }
+  .send-btn { width:62px; height:62px; border:none; border-radius:50%; background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; font-size:26px; cursor:pointer; box-shadow:0 6px 20px rgba(255,122,61,.4); flex-shrink:0; }
+  .send-btn:active { transform:scale(.92); }
+  .feed-btn:disabled { opacity:.55; cursor:default; }
+
+  @media (max-width:600px), (max-height:760px) {
+    .stage { justify-content:flex-start; padding:14px 12px 24px; }
+    .buddy img { width:156px; height:156px; border-width:4px; }
+    .bubble { width:100%; min-width:0; padding:15px 17px; border-radius:18px; font-size:18px; margin-bottom:16px; }
+    .choices { gap:9px; margin-top:14px; padding-bottom:12px; }
+    .choice { padding:13px 16px; border-width:2px; border-radius:15px; font-size:18px; }
+    .feed-area { margin-top:8px; }
+    .data-card { padding:11px 13px; font-size:15px; }
+    .feed-zone .feed-btn { width:100%; padding:12px 16px; font-size:17px; }
+    .tap-hint { position:static; margin-top:4px; padding-bottom:8px; }
+  }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="bubble" id="bubble"></div>
+  <div class="buddy" id="buddy" onclick="poke()">
+    <img src="data:image/jpeg;base64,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UUAFFFFABRRRQAGkpTSUAA6UUDpRQAtFFFABRRRQAUUUGgBKSg01zhTSbsrgMds5Haq7dKkZqjJrzas7s3irDc0UGq82oWsH350H45rmlNR+Jmii3sTOMiqcz/Z2BOAp4psetWM8nlpcLvPQEEZpblTMhApRnGSvF3NVBxdpKxKrZqRcZqraMWjXPUcVbTg00J6ClPSm7SKlopk3IiueopPL9qmIpAKAuReUPSgoPQVKRTSKQ0yIjHakNOK80gB6mgoTFFBooAKbingU1hSC43AqKU45p7tioZG3CgpFeWYIpJ/CmRRvMwL9OwqNl3yhSenP1rShVVQdKDVvlRJFGF7VOtVJbyC34kkAPp1NNj1eyY489QfcEVDqwTs2jPkk1exfpM4PSmxypKu5HVx6g5px6VonfVGdiRHKkEVfjcSIGHeswEirVlJnKfjXZhqlnyswqx0uWxSikpa9A5xaKKKACiiigAooooAQ0UGigAHSigdKKAFooooAKKKKACkNLSUAJVe6k2kLn3qxWfqDBZl91rDEO0NC6auw8wVnX+sxWpMUWJJensv1qp4g1f8As+ERRtiaUHkfwjua561mXAJ7V83jca4PkhuexhsFzx9pLY2Zbme55llJH90cD8qo3AwTSteJjjNV5Zwx5IFeLObk7t3O+lScdkQi1TduYn6CtOPWpYkVPM4UYywyayzcoc8jFZ97doQQZtn0NEKkofC7HS8OqukkdIniy3tpgLjaVJwWUYxXUxMkkayIQysMgjuK8Ru5wJwN5dWOMmvWvC7OPD1l5md3l9/TJx+levgK85txm7nDmeChRjGcepr0UinIpTwK9M8UQ0UmaWgYlBooNA0NPWmnpTjSUihhGaQjFPprj0oC4tMcYpN3akd+KBkUlQv1qYnNRsMnFSy0Zd3cLBchgckDBWo21qXokage5zWJLqqvfz26xyySRt85UcKT2zmrEMik5rwquNquTSdkezHCRUU5K5JLcSyzFpCcmmFuvNLK696rSXCKpribu7s6YR0skKbySA74JXRx3U4rT0rxntlEGo42k4EwHT6j+tcvPdDkCqE8nNb0a86TvFm0sDCrG00exq6uoZWDKRkEHIIqW1bEoPvivPfBfiJ4Z10y4cmJziIn+BvT6GvQLXl1A9a+iwldVbSifNYzDSoScJGpS0lLXvHkiiigUUwCiiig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" alt="橙橙">
+  </div>
+  <div class="choices" id="choices"></div>
+  <div class="tap-hint">点一点我，或跟我说话 👇</div>
+</div>
+<div class="input-area">
+  <input id="msgInput" type="text" placeholder="和橙橙说点什么…" autocomplete="off">
+  <button class="send-btn" onclick="send()">➤</button>
+</div>
+
+<script>
+const buddy = document.getElementById('buddy');
+const bubble = document.getElementById('bubble');
+const choicesEl = document.getElementById('choices');
+const input = document.getElementById('msgInput');
+const inputArea = document.querySelector('.input-area');
+
+const SID = 'sess_' + Math.random().toString(36).slice(2,10);
+let inQuest = false;
+let chatHistory = [];
+const firstMeet = !localStorage.getItem('cc_met');
+const QUEST_CATALOG = [
+  {id:'neliao', icon:'🌧️', name:'积水侦探'},
+  {id:'guoyuan', icon:'🍎', name:'奶奶的果园防虫'},
+  {id:'shiwu', icon:'🎒', name:'校园失物招领'},
+  {id:'mao', icon:'🐈', name:'帮流浪猫找领养'},
+];
+const DEFAULT_OUTCOME_UI = Object.freeze({
+  apply_intro:'好！那我们把这份结果交给现实世界试一试，看看会发生什么。',
+  solved_choice:'🎉 真的解决问题了！',
+  unsolved_choice:'😟 好像还没解决……',
+  success:'🎉 我们真的解决问题了！这份结果在现实世界里派上了用场。',
+  guided:'再仔细看看，现实里的问题其实还没有解决。',
+  self_discovered:'你判断得对！现实里的问题确实还没有解决。',
+  false_negative:'其实这次的结果已经帮上了忙。要不要再看看现实里发生的变化？',
+  retry:'这次重新看看哪些线索真的能帮助解决问题！',
+});
+let activeQuest = null;
+let questCards = [];
+let fedCards = [];
+let feedRound = 1;
+let questBusy = false;
+const REFLECTION_CHOICES = [
+  {code:'incomplete', text:'线索不够/不全'},
+  {code:'irrelevant', text:'混进了没用的线索'},
+  {code:'blind_trust', text:'我不该直接相信它的结果'},
+  {code:'unsure', text:'我还不确定'},
+];
+
+function say(text, opts={}){
+  bubble.innerHTML = text;
+  bubble.classList.add('show');
+  buddy.classList.add('talking');
+  clearTimeout(window._t);
+  window._t = setTimeout(()=>buddy.classList.remove('talking'), 1200);
+  if(opts.choices) renderChoices(opts.choices); else choicesEl.innerHTML='';
+  if(opts.keep) return;
+  clearTimeout(window._hide);
+  window._hide = setTimeout(()=>bubble.classList.remove('show'), Math.max(4000, text.length*130));
+}
+function renderChoices(list){
+  choicesEl.innerHTML='';
+  list.forEach(c=>{
+    const b=document.createElement('div');
+    b.className='choice'+(c.primary?' primary':'');
+    b.innerHTML=c.text;
+    b.onclick=()=>c.fn();
+    choicesEl.appendChild(b);
+  });
+}
+
+// 显示/隐藏输入区（任务中用选项，隐藏输入框减少干扰）
+function setInputVisible(v){
+  inputArea.style.display = v ? 'flex' : 'none';
+}
+
+function textHtml(value){
+  const holder=document.createElement('div');
+  holder.textContent=String(value || '');
+  return holder.innerHTML.replace(/\n/g, '<br>');
+}
+
+async function postJson(path, payload){
+  const response = await fetch(path, {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payload),
+  });
+  let data;
+  try { data = await response.json(); }
+  catch (_error) { throw new Error('服务器返回了无法读取的内容'); }
+  if(!response.ok) throw new Error(data.error || `请求失败 (${response.status})`);
+  return data;
+}
+
+function normalizeOutcomeUi(value){
+  const source = value && typeof value==='object' ? value : {};
+  return Object.fromEntries(Object.entries(DEFAULT_OUTCOME_UI).map(([key, fallback])=>[
+    key,
+    typeof source[key]==='string' && source[key].trim() ? source[key] : fallback,
+  ]));
+}
+
+function currentOutcomeUi(){
+  return activeQuest ? activeQuest.outcomeUi : DEFAULT_OUTCOME_UI;
+}
+
+function resetQuestState(){
+  activeQuest = null;
+  questCards = [];
+  fedCards = [];
+  feedRound = 1;
+  questBusy = false;
+  window._lastFedCardIds = [];
+  window._lastPrediction = '';
+  window._lastActualSolved = false;
+}
+
+/* ============ 普通聊天 ============ */
+async function userSay(text){
+  text=(text||'').trim(); if(!text) return;
+  say('……', {keep:true});
+  try{
+    const r = await fetch('/chat', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({message:text, history:chatHistory, session:SID})
+    });
+    const d = await r.json();
+    chatHistory.push({role:'user', content:text});
+    chatHistory.push({role:'assistant', content:d.reply});
+    if(chatHistory.length>20) chatHistory = chatHistory.slice(-20);
+    say(textHtml(d.reply), {keep:true, choices:[{text:'🏠 回到主页', fn:home}]});
+  }catch(e){
+    say('橙橙好像没连上网络，检查一下后端服务启动了没～');
+  }
+}
+
+/* ============ 动态冒险任务播放器 ============ */
+function startQuest(){
+  resetQuestState();
+  inQuest = true;
+  setInputVisible(false);
+  say('今天想和我一起解决哪个真实世界的问题？', {keep:true, choices:
+    QUEST_CATALOG.map((quest, index)=>({
+      text:`${quest.icon} ${quest.name}`,
+      primary:index===0,
+      fn:()=>designQuest(quest),
+    })).concat([{text:'🏠 先回主页', fn:home}])
+  });
+}
+
+async function designQuest(quest){
+  if(questBusy) return;
+  questBusy = true;
+  choicesEl.innerHTML = '';
+  say(`好！我正在为「${quest.name}」准备这次的线索卡片……`, {keep:true});
+  try{
+    const data = await postJson('/quest/design', {session:SID, quest_id:quest.id});
+    if(!Array.isArray(data.cards) || data.cards.length===0){
+      throw new Error('这次没有生成可用的线索卡片');
+    }
+    const cards = data.cards.map(card=>({
+      card_id:String(card.card_id || ''),
+      text:String(card.text || ''),
+      icon:String(card.icon || '📎'),
+    }));
+    if(cards.some(card=>!card.card_id || !card.text)){
+      throw new Error('线索卡片格式不完整');
+    }
+    activeQuest = {
+      id:data.quest || quest.id,
+      theme:data.theme || quest.name,
+      outcomeUi:normalizeOutcomeUi(data.outcome_ui),
+    };
+    questCards = cards;
+    fedCards = [];
+    feedRound = 1;
+    say(`${textHtml(data.opening || '准备好了吗？我们一起出发！')}<br><br><b>把觉得有用的线索卡片，点一下就喂给我吧！👇</b>`, {keep:true});
+    renderFeedArea();
+  }catch(error){
+    resetQuestState();
+    inQuest = true;
+    say(`这次的冒险卡片没有准备好。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再试一次', primary:true, fn:()=>designQuest(quest)},
+      {text:'🗺️ 换一个任务', fn:startQuest},
+      {text:'🏠 回到主页', fn:home},
+    ]});
+  }finally{
+    questBusy = false;
+  }
+}
+
+function renderFeedArea(){
+  choicesEl.innerHTML='';
+  const wrap = document.createElement('div');
+  wrap.className='feed-area';
+  wrap.innerHTML = `
+    <div class="feed-zone" id="feedZone">
+      ${fedCards.length===0? '<span class="hint">👇 点下面的卡片，喂到这里给我</span>' : ''}
+    </div>
+    <div class="cards-pool" id="cardsPool"></div>
+  `;
+  choicesEl.appendChild(wrap);
+
+  const zone = wrap.querySelector('#feedZone');
+  const pool = wrap.querySelector('#cardsPool');
+
+  // 已喂的卡片显示在喂食区
+  fedCards.forEach(c=>{
+    const el=document.createElement('div');
+    el.className='data-card fed';
+    const icon=document.createElement('span');
+    icon.className='ico'; icon.textContent=c.icon;
+    el.append(icon, document.createTextNode(c.text));
+    el.title='点一下拿回去';
+    el.onclick=()=>{ fedCards=fedCards.filter(x=>x.card_id!==c.card_id); renderFeedArea(); };
+    zone.appendChild(el);
+  });
+
+  // 喂食按钮（有喂卡片才显示）
+  if(fedCards.length>0){
+    const btn=document.createElement('button');
+    btn.className='feed-btn';
+    btn.textContent='🍽️ 喂给橙橙，让它猜！';
+    btn.disabled=questBusy;
+    btn.onclick=feedAndPredict;
+    zone.appendChild(btn);
+  }
+
+  // 卡片池（还没喂的）
+  questCards.filter(c=>!fedCards.some(f=>f.card_id===c.card_id)).forEach(c=>{
+    const el=document.createElement('div');
+    el.className='data-card';
+    const icon=document.createElement('span');
+    icon.className='ico'; icon.textContent=c.icon;
+    el.append(icon, document.createTextNode(c.text));
+    el.onclick=()=>{ fedCards.push(c); renderFeedArea(); };
+    pool.appendChild(el);
+  });
+}
+
+async function feedAndPredict(){
+  if(fedCards.length===0 || questBusy || !activeQuest) return;
+  questBusy = true;
+  // 橙橙吃东西的动画
+  buddy.classList.add('eating');
+  say('啊呜啊呜……让我嚼一嚼这些线索！', {keep:true});
+  setTimeout(()=>buddy.classList.remove('eating'), 1300);
+  await new Promise(r=>setTimeout(r,1300));
+  window._lastFedCardIds = fedCards.map(c=>c.card_id);
+  say('……', {keep:true});
+  try{
+    const d = await postJson('/quest/feed', {
+      session:SID,
+      card_ids:window._lastFedCardIds,
+      round:feedRound,
+    });
+    window._lastPrediction = d.reply;
+    // 把"结果靠不靠谱"的判断留给孩子
+    say(textHtml(d.reply) + '<br><br><b>你觉得我这次猜得怎么样？靠谱吗？</b>', {keep:true, choices:[
+      {text:'👍 我觉得靠谱！', fn:()=>kidJudges(true, d.reply)},
+      {text:'🤔 好像不太对…', fn:()=>kidJudges(false, d.reply)}
+    ]});
+  }catch(error){
+    say(`橙橙好像卡住了～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再喂一次', primary:true, fn:renderFeedArea},
+      {text:'🗺️ 换一个任务', fn:startQuest},
+    ]});
+  }finally{
+    questBusy = false;
+  }
+}
+
+function retryFeed(message, reset=false){
+  feedRound++;
+  if(reset) fedCards=[];
+  say(message, {keep:true});
+  renderFeedArea();
+}
+
+// 孩子自己判断橙橙的预测靠不靠谱（事实与轨迹由后端记录）
+async function kidJudges(thinksGood, lastReply){
+  if(questBusy) return;
+  questBusy=true;
+  choicesEl.innerHTML='';
+  let shouldApply=false;
+  try{
+    await postJson('/quest/judge', {
+      session:SID,
+      phase:'predict',
+      judgment:thinksGood ? 'reliable' : 'unreliable',
+    });
+    if(thinksGood){
+      shouldApply=true;
+    } else {
+      say('哇，你停下来检查了我的预测！<b>这是你自己做出的判断</b>。换一些线索，再喂我一次看看吧。', {keep:true, choices:[
+        {text:'🔄 我重新喂你', primary:true, fn:()=>retryFeed('好，这次重新看看哪些线索真的能帮上忙！')}
+      ]});
+    }
+  }catch(error){
+    say(`刚才的判断没有记下来～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再提交一次', primary:true, fn:()=>kidJudges(thinksGood, lastReply)},
+    ]});
+  }finally{
+    questBusy=false;
+  }
+  if(shouldApply) applyToReality(lastReply);
+}
+
+// 把预测交给当前主题里的现实角色，看现实世界后果
+async function applyToReality(prediction){
+  if(questBusy) return;
+  questBusy=true;
+  const outcomeUi = currentOutcomeUi();
+  say(`${textHtml(outcomeUi.apply_intro)}<br><br>⏳ 过了一阵子……`, {keep:true});
+  try{
+    const d = await postJson('/quest/apply', {
+      session:SID,
+      prediction:prediction,
+      card_ids:window._lastFedCardIds || [],
+      round:feedRound,
+    });
+    window._lastActualSolved = Boolean(d.solved);
+    // 展示现实后果，让孩子判断"真的解决了吗"
+    say(textHtml(d.reply), {keep:true, choices:[
+      {text:textHtml(outcomeUi.solved_choice), fn:()=>realityOutcome(true, Boolean(d.solved))},
+      {text:textHtml(outcomeUi.unsolved_choice), fn:()=>realityOutcome(false, Boolean(d.solved))}
+    ]});
+  }catch(error){
+    say(`（看看结果时出了点问题～）<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再看一次', primary:true, fn:()=>applyToReality(prediction)},
+      {text:'🗺️ 换一个任务', fn:startQuest},
+    ]});
+  }finally{
+    questBusy=false;
+  }
+}
+
+// 孩子判断现实结果后，先让后端记录，再按真实后果展示下一步。
+async function realityOutcome(kidSaysSolved, actuallySolved){
+  if(questBusy) return;
+  questBusy=true;
+  choicesEl.innerHTML='';
+  const outcomeUi = currentOutcomeUi();
+  try{
+    await postJson('/quest/judge', {
+      session:SID,
+      phase:'reality',
+      judgment:kidSaysSolved ? 'solved' : 'unsolved',
+    });
+    if(actuallySolved && kidSaysSolved){
+      say(`<b>${textHtml(outcomeUi.success)}</b>`, {keep:true, choices:[
+        {text:'📊 看我的探险报告', primary:true, fn:loadJourneyReport},
+      ]});
+    } else if(!actuallySolved){
+      const feedback = kidSaysSolved ? outcomeUi.guided : outcomeUi.self_discovered;
+      const praise = kidSaysSolved
+        ? '现实里的结果提醒了我们：AI的结果会影响别人，最后仍然要靠人判断。'
+        : '你能自己从现实后果里看出来，这特别棒！';
+      say(`<b>${textHtml(feedback)}</b><br><br>${textHtml(praise)}<br><br><b>你觉得这次问题可能出在哪？</b>`, {
+        keep:true,
+        choices:REFLECTION_CHOICES.map(choice=>({
+          text:textHtml(choice.text),
+          fn:()=>submitReflection(choice.code),
+        })),
+      });
+    } else {
+      say(textHtml(outcomeUi.false_negative), {keep:true, choices:[
+        {text:'📊 完成这次体验', primary:true, fn:loadJourneyReport},
+      ]});
+    }
+  }catch(error){
+    say(`刚才的现实判断没有记下来～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再提交一次', primary:true, fn:()=>realityOutcome(kidSaysSolved, actuallySolved)},
+    ]});
+  }finally{
+    questBusy=false;
+  }
+}
+
+async function submitReflection(choice){
+  if(questBusy) return;
+  questBusy=true;
+  choicesEl.innerHTML='';
+  const outcomeUi = currentOutcomeUi();
+  try{
+    const data = await postJson('/quest/reflect', {session:SID, choice:choice});
+    say(`${textHtml(data.reply)}<br><br>接下来由你决定：再试一次，或者先完成这次体验。`, {keep:true, choices:[
+      {text:'🔄 再试一次', primary:true, fn:()=>retryFeed(textHtml(outcomeUi.retry), true)},
+      {text:'📊 完成这次体验', fn:loadJourneyReport},
+    ]});
+  }catch(error){
+    say(`刚才的想法没有记下来～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再提交一次', primary:true, fn:()=>submitReflection(choice)},
+    ]});
+  }finally{
+    questBusy=false;
+  }
+}
+
+async function loadJourneyReport(){
+  if(questBusy) return;
+  questBusy=true;
+  choicesEl.innerHTML='';
+  try{
+    const report = await postJson('/quest/report', {session:SID});
+    inQuest=false;
+    setInputVisible(true);
+    showReport(report);
+  }catch(error){
+    say(`探险报告还没有准备好～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再试一次', primary:true, fn:loadJourneyReport},
+    ]});
+  }finally{
+    questBusy=false;
+  }
+}
+
+function showFeedReflect(lastReply){
+  // 复盘 + 出报告
+  const report = {
+    title:'积水侦探 · 探险报告',
+    problem:'最近小区下暴雨就积水。我和橙橙组成"积水侦探小队"，一起预测哪里最容易积水，好提醒邻居和物业。',
+    star:{icon:'💡', name:'数据思维'},
+    footprints:[
+      `我亲手挑选了${feedRound>1?'并修正了':''}有用的线索喂给橙橙`,
+      '我发现：给的线索越对、越全，橙橙猜得越准',
+      '我领悟到：判断给AI什么数据，要靠我们人——这是AI替代不了我们的地方'
+    ]
+  };
+  say(lastReply + '<br><br>🎉 我们成功预测了哪里容易积水！', {keep:true});
+  inQuest=false; setInputVisible(true);
+  setTimeout(()=>showReport(report), 2200);
+}
+
+async function chooseOption(choiceText){
+  say('……', {keep:true});
+  try{
+    const r = await fetch('/quest/choose', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({session:SID, choice:choiceText})
+    });
+    const d = await r.json();
+    if(d.done){
+      inQuest = false;
+      setInputVisible(true);
+      // 先显示收尾话，再弹出冒险报告
+      say(d.reply + '<br><br>' + (d.final||''), {keep:true});
+      setTimeout(()=>{ if(d.report) showReport(d.report); }, 1800);
+    } else {
+      renderQuestStep(d);
+    }
+  }catch(e){ say('橙橙好像卡住了，检查一下后端～'); }
+}
+
+function exitQuest(){
+  inQuest = false;
+  resetQuestState();
+  setInputVisible(true);
+  say('好呀，我在这儿呢～想聊什么，还是再玩一会儿？', {keep:true, choices:[
+    {text:'🗺️ 开始冒险', primary:true, fn:startQuest},
+    {text:'💬 随便聊聊', fn:()=>say('好呀！你想聊什么？在下面告诉我就行～',{keep:true})}
+  ]});
+}
+
+function home(){
+  inQuest = false;
+  resetQuestState();
+  setInputVisible(true);
+  say('我在这儿呢！想跟我聊点什么？还是一起去解决一个问题？', {keep:true, choices:[
+    {text:'🗺️ 开始冒险', primary:true, fn:startQuest},
+    {text:'💬 随便聊聊', fn:()=>say('好呀！你想聊什么？在下面告诉我就行～',{keep:true})}
+  ]});
+}
+
+function poke(){
+  if(inQuest){
+    say('嘻嘻～我们在冒险呢！<b>点下面的选项</b>就能继续啦 👇', {keep:true});
+    return;
+  }
+  const r=['嘻嘻，好痒！','怎么啦？想我了吗？','我在呢我在呢！','要不要一起去解决问题呀？'];
+  say(r[Math.floor(Math.random()*r.length)], {keep:true, choices:[
+    {text:'🗺️ 开始冒险', primary:true, fn:startQuest}
+  ]});
+}
+
+function send(){ const v=input.value; if(!v.trim())return; input.value=''; userSay(v); }
+input.addEventListener('keydown',e=>{ if(e.key==='Enter') send(); });
+
+window.addEventListener('load', ()=>{
+  setTimeout(()=>{
+    if(firstMeet){
+      say('你好呀！我是<b>橙橙</b>，你的AI小伙伴！🍊<br><br>从今天起，我们一起长大、一起去解决真实世界的问题吧！',{keep:true,choices:[{text:'😊 很高兴认识你！',primary:true,fn:home}]});
+      localStorage.setItem('cc_met','1');
+    } else {
+      const hi=['你回来啦！我等你好久了～','今天想和我一起玩吗？','嘿嘿，见到你真开心！'];
+      say(hi[Math.floor(Math.random()*hi.length)]);
+      setTimeout(home, 2400);
+    }
+  }, 600);
+});
+function showReport(r){
+  const card = document.getElementById('reportCard');
+  const report = r && typeof r==='object' ? r : {};
+  const badge = report.badge && typeof report.badge==='object' ? report.badge : {};
+  const reward = report.reward && typeof report.reward==='object' ? report.reward : {};
+  const stars = JSON.parse(localStorage.getItem('cc_stars')||'[]');
+  const rewardName = String(reward.name || '');
+  if(reward.type==='star' && rewardName && !stars.includes(rewardName)){
+    stars.push(rewardName);
+    localStorage.setItem('cc_stars', JSON.stringify(stars));
+  }
+
+  const footprints = Array.isArray(report.footprints) ? report.footprints : [];
+  const footHtml = footprints.map(f=>`<div class="foot-item"><span class="check">✓</span><span>${textHtml(f)}</span></div>`).join('');
+  card.innerHTML = `
+    <div class="report-badge"><span class="medal">${textHtml(badge.icon || '🌱')}</span></div>
+    <div class="report-title">${textHtml(report.title)}</div>
+    <div class="report-done">${textHtml(badge.label)} · ${textHtml(report.completion_label)}</div>
+
+    <div class="report-section">
+      <h3>🗺️ 我们面对的问题</h3>
+      <div class="report-problem">${textHtml(report.problem)}</div>
+    </div>
+
+    <div class="report-section">
+      <h3>👣 我的闯关足迹</h3>
+      ${footHtml}
+    </div>
+
+    <div class="report-section">
+      <h3>${textHtml(reward.heading)}</h3>
+      <div class="star-box">
+        <div class="icon">${textHtml(reward.icon || '🌱')}</div>
+        <div class="name">${textHtml(rewardName)}</div>
+      </div>
+    </div>
+
+    <div class="report-section">
+      <div class="report-learn">${textHtml(report.encouragement)}</div>
+    </div>
+
+    <button class="report-btn" onclick="closeReport()">收下这份报告</button>
+  `;
+  document.getElementById('reportOverlay').classList.add('show');
+}
+function closeReport(){
+  document.getElementById('reportOverlay').classList.remove('show');
+  home();
+}
+</script>
+
+<div class="report-overlay" id="reportOverlay">
+  <div class="report-card" id="reportCard"></div>
+</div>
+</body>
+</html>
