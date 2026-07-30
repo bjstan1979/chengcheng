@@ -291,7 +291,7 @@ def llm(system, history, max_tokens=240):
         timeout=45)
     return r.json()["choices"][0]["message"]["content"].strip()
 
-HTML = Path('/home/stan/.openclaw/old_jin/docs/个人盈利实战项目/橙橙_原型.html').read_text(encoding='utf-8')
+HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
 SESSIONS = {}
 
 
