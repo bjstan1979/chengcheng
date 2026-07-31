@@ -10,6 +10,9 @@ __pycache__/
 # 日志与运行产物
 *.log
 chengcheng/quest_generation_log.jsonl
+chengcheng/chengcheng.db
+chengcheng/chengcheng.db-shm
+chengcheng/chengcheng.db-wal
 
 # 系统文件
 .DS_Store

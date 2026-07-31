@@ -8,6 +8,56 @@
   * { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; -webkit-tap-highlight-color:transparent; }
   html,body { height:100%; overflow:hidden; }
   body { background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); display:flex; flex-direction:column; user-select:none; }
+  button,input { font:inherit; }
+  button:focus-visible,input:focus-visible { outline:3px solid #7A4E32; outline-offset:3px; }
+  body:not(.app-ready) .stage, body:not(.app-ready) .input-area, body:not(.app-ready) .profile-bar { display:none; }
+
+  .identity-shell { position:fixed; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; overflow-y:auto; padding:28px 18px; background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); }
+  .identity-shell.hidden { display:none; }
+  .identity-card { width:min(100%,760px); background:rgba(255,255,255,.95); border:1px solid rgba(255,255,255,.9); border-radius:24px; padding:30px; color:#5A3A28; box-shadow:0 18px 55px rgba(154,74,34,.18); }
+  .identity-card.wide { width:min(100%,980px); }
+  .identity-brand { display:flex; align-items:center; gap:14px; margin-bottom:24px; }
+  .identity-brand-mark { width:54px; height:54px; display:grid; place-items:center; border-radius:50%; background:#FF7A3D; color:#fff; font-size:30px; box-shadow:0 8px 22px rgba(255,122,61,.28); }
+  .identity-brand h1 { font-size:26px; line-height:1.2; }
+  .identity-brand p { margin-top:4px; color:#8A654F; font-size:15px; }
+  .identity-card h2 { font-size:24px; margin-bottom:8px; }
+  .identity-card h3 { font-size:18px; }
+  .identity-lead { color:#7D5D49; line-height:1.65; margin-bottom:22px; }
+  .identity-form { display:grid; gap:16px; }
+  .field { display:grid; gap:7px; color:#694735; font-weight:650; }
+  .field input { width:100%; border:2px solid #E9C4AC; border-radius:12px; background:#fff; padding:13px 14px; color:#4E3325; user-select:text; }
+  .field input::placeholder { color:#A88773; }
+  .form-row { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .action-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:4px; }
+  .ui-btn { min-height:46px; border:2px solid #E7B997; border-radius:12px; padding:10px 17px; background:#fff; color:#704730; font-weight:700; cursor:pointer; }
+  .ui-btn.primary { border-color:#D95D25; background:#D95D25; color:#fff; }
+  .ui-btn.quiet { border-color:transparent; background:transparent; color:#8A583C; }
+  .ui-btn:disabled { opacity:.55; cursor:default; }
+  .identity-error { min-height:20px; margin-top:12px; color:#A5362B; font-weight:650; line-height:1.45; }
+  .profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:18px 0 22px; }
+  .profile-choice { min-height:82px; display:flex; align-items:center; gap:13px; border:2px solid #EBC4AA; border-radius:16px; padding:14px 16px; background:#FFF9F4; color:#5A3A28; text-align:left; cursor:pointer; }
+  .profile-choice:hover { border-color:#D95D25; }
+  .profile-avatar { width:48px; height:48px; display:grid; place-items:center; flex:0 0 48px; border-radius:50%; background:#FFE5D2; font-size:27px; }
+  .profile-choice strong { display:block; font-size:18px; }
+  .profile-choice small { display:block; margin-top:3px; color:#96705A; }
+  .dashboard-grid { display:grid; grid-template-columns:minmax(280px,.8fr) minmax(320px,1.2fr); gap:24px; }
+  .dashboard-section { min-width:0; }
+  .dashboard-section + .dashboard-section { border-left:1px solid #F0D7C6; padding-left:24px; }
+  .child-list { display:grid; gap:9px; margin:14px 0 22px; }
+  .child-row { display:flex; align-items:center; gap:10px; padding:11px 12px; border-radius:13px; background:#FFF6EF; }
+  .child-row .ui-btn { margin-left:auto; min-height:38px; padding:7px 11px; }
+  .memory-list { display:grid; gap:10px; margin-top:14px; }
+  .memory-item { border-left:4px solid #E8763A; padding:12px 14px; border-radius:4px 12px 12px 4px; background:#FFF7F1; line-height:1.55; }
+  .memory-item.safety { border-left-color:#3F7C78; background:#F0F8F7; }
+  .memory-meta { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:5px; color:#8A6651; font-size:13px; }
+  .memory-status { font-weight:700; }
+  .empty-state { margin-top:14px; padding:24px 16px; border-radius:14px; background:#FFF7F1; color:#82614D; text-align:center; line-height:1.6; }
+  .disclosure-list { display:grid; gap:12px; margin:20px 0 24px; }
+  .disclosure-point { display:flex; gap:12px; padding:14px; border-radius:14px; background:#FFF5ED; line-height:1.55; }
+  .disclosure-point span { font-size:23px; }
+  .profile-bar { position:fixed; top:12px; right:14px; z-index:15; display:flex; align-items:center; gap:8px; padding:7px 8px 7px 12px; border:1px solid rgba(255,255,255,.85); border-radius:16px; background:rgba(255,255,255,.76); color:#694735; box-shadow:0 8px 24px rgba(145,75,39,.12); backdrop-filter:blur(10px); }
+  .profile-bar button { width:38px; height:38px; border:0; border-radius:10px; background:#FFF2E8; color:#694735; cursor:pointer; font-size:18px; }
+  .profile-bar-name { font-weight:750; }
 
   .stage { flex:1; min-height:0; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; padding:24px 20px 18px; overflow-y:auto; }
 
@@ -96,7 +146,16 @@
   body.quest-mode .tap-hint { display:none; }
 
   @media (max-width:600px), (max-height:760px) {
-    .stage { justify-content:flex-start; padding:14px 12px 18px; }
+    .identity-shell { align-items:flex-start; padding:14px 10px; }
+    .identity-card { border-radius:18px; padding:20px 16px; }
+    .identity-brand { margin-bottom:18px; }
+    .identity-brand h1 { font-size:22px; }
+    .form-row, .dashboard-grid { grid-template-columns:1fr; }
+    .dashboard-section + .dashboard-section { border-left:0; border-top:1px solid #F0D7C6; padding:20px 0 0; }
+    .profile-grid { grid-template-columns:1fr; }
+    .profile-bar { top:7px; right:8px; max-width:calc(100% - 16px); }
+    .profile-bar-name { max-width:90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .stage { justify-content:flex-start; padding:72px 12px 18px; }
     .companion-row, body.quest-mode .companion-row { grid-template-columns:112px minmax(0,1fr); gap:14px; }
     .buddy img, body.quest-mode .buddy img { width:112px; height:112px; border-width:4px; }
     .bubble { width:100%; min-width:0; padding:14px 15px; border-radius:18px; font-size:17px; }
@@ -118,9 +177,23 @@
     .buddy img, body.quest-mode .buddy img { width:88px; height:88px; }
     .cards-pool { grid-template-columns:1fr; }
   }
+
+  @media (prefers-reduced-motion:reduce) {
+    *,*::before,*::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+  }
 </style>
 </head>
 <body>
+<main class="identity-shell" id="identityShell" aria-live="polite">
+  <section class="identity-card" id="identityCard">
+    <div class="identity-brand"><div class="identity-brand-mark">🍊</div><div><h1>橙橙</h1><p>正在准备你的家庭空间</p></div></div>
+    <p class="identity-lead">请稍等一下。</p>
+  </section>
+</main>
+<div class="profile-bar" id="profileBar">
+  <span id="profileAvatar">🙂</span><span class="profile-bar-name" id="profileName"></span>
+  <button type="button" onclick="switchProfile()" title="切换使用者" aria-label="切换使用者">↔</button>
+</div>
 <div class="stage" id="stage">
   <div class="companion-row">
   <div class="bubble" id="bubble"></div>
@@ -142,11 +215,34 @@ const bubble = document.getElementById('bubble');
 const choicesEl = document.getElementById('choices');
 const input = document.getElementById('msgInput');
 const inputArea = document.querySelector('.input-area');
+const identityShell = document.getElementById('identityShell');
+const identityCard = document.getElementById('identityCard');
+const profileName = document.getElementById('profileName');
+const profileAvatar = document.getElementById('profileAvatar');
 
 const SID = 'sess_' + Math.random().toString(36).slice(2,10);
 let inQuest = false;
 let chatHistory = [];
-const firstMeet = !localStorage.getItem('cc_met');
+let selectedChildId = null;
+let currentIdentity = null;
+let parentChildren = [];
+const MEMORY_CATEGORY_LABELS = Object.freeze({
+  preference:'喜欢和偏好', relationship:'重要关系', important_event:'重要经历',
+  strength:'闪光点', support_preference:'适合的支持方式',
+});
+const SAFETY_RISK_LABELS = Object.freeze({
+  self_harm:'需要立即关心的安全风险', bullying:'同伴欺负或排挤', sexual_harm:'身体边界与性安全',
+  physical_abuse:'身体伤害', emotional_abuse:'言语或情绪伤害', neglect:'缺少照顾',
+  online_grooming:'网络陌生人风险', fraud:'诈骗或金钱风险', harmful_content:'不适合的网络内容',
+  domestic_violence:'家庭冲突安全', family_instability:'家庭环境变化', other_safety:'其他安全风险',
+});
+const SUPPORT_LABELS = Object.freeze({
+  empathize_and_encourage_trusted_adult:'先共情，再鼓励告诉可信任的大人',
+  urgent_trusted_adult_and_emergency_help:'立即联系可信任的大人并寻求紧急帮助',
+  reassure_not_child_fault_and_seek_safe_adult:'明确这不是孩子的错，并寻找安全的大人',
+  stop_contact_and_tell_parent:'停止联系，并尽快告诉家长',
+  nonjudgmental_disclosure_to_parent:'不指责地陪伴孩子告诉家长',
+});
 const QUEST_CATALOG = [
   {id:'neliao', icon:'🌧️', name:'积水侦探'},
   {id:'guoyuan', icon:'🍎', name:'奶奶的果园防虫'},
@@ -174,6 +270,294 @@ const REFLECTION_CHOICES = [
   {code:'blind_trust', text:'我不该直接相信它的结果'},
   {code:'unsure', text:'我还不确定'},
 ];
+
+function safeText(value){
+  const holder=document.createElement('div');
+  holder.textContent=String(value==null?'':value);
+  return holder.innerHTML;
+}
+
+async function requestJson(path, options={}){
+  const fetchOptions={method:options.method||'GET', headers:{}};
+  if(Object.prototype.hasOwnProperty.call(options,'body')){
+    fetchOptions.headers['Content-Type']='application/json';
+    fetchOptions.body=JSON.stringify(options.body);
+  }
+  let response;
+  try { response=await fetch(path,fetchOptions); }
+  catch (_error) { throw new Error('network_unavailable'); }
+  let data={};
+  try { data=await response.json(); } catch (_error) {}
+  if(!response.ok){
+    const error=new Error(data.error||`request_${response.status}`);
+    error.status=response.status;
+    error.payload=data;
+    throw error;
+  }
+  return data;
+}
+
+function identityErrorMessage(error){
+  const code=String(error&&error.message||'');
+  if(code==='network_unavailable') return '暂时连不上橙橙，请检查服务后再试。';
+  if(code==='invalid_credentials') return '密码或访问码不对，请再试一次。';
+  if(code==='too_many_attempts'){
+    const seconds=Number(error.payload&&error.payload.retry_after)||60;
+    return `尝试次数太多，请在 ${seconds} 秒后再试。`;
+  }
+  if(code.includes('parent password')) return '家长密码需要 8 到 128 个字符。';
+  if(code.includes('child access code')) return '儿童访问码需要 4 到 12 位数字。';
+  if(code.includes('display name')) return '请填写合适的名称。';
+  return '这一步没有完成，请检查填写内容后再试。';
+}
+
+function setIdentityError(error){
+  const target=document.getElementById('identityError');
+  if(target) target.textContent=identityErrorMessage(error);
+}
+
+function setIdentityBusy(button,busy,label='请稍等'){
+  if(!button) return;
+  if(!button.dataset.label) button.dataset.label=button.textContent;
+  button.disabled=busy;
+  button.textContent=busy?label:button.dataset.label;
+}
+
+function showIdentity(html,{wide=false}={}){
+  document.body.classList.remove('app-ready');
+  identityShell.classList.remove('hidden');
+  identityCard.className='identity-card'+(wide?' wide':'');
+  identityCard.innerHTML=html;
+}
+
+function brandBlock(subtitle){
+  return `<div class="identity-brand"><div class="identity-brand-mark">🍊</div><div><h1>橙橙</h1><p>${safeText(subtitle)}</p></div></div>`;
+}
+
+async function bootstrapIdentity(){
+  showIdentity(`${brandBlock('正在准备你的家庭空间')}<p class="identity-lead">请稍等一下。</p>`);
+  try{
+    const status=await requestJson('/api/identity/status');
+    currentIdentity=status.identity||null;
+    if(!status.initialized) return showHouseholdSetup();
+    if(!currentIdentity) return showChildPicker();
+    if(currentIdentity.role==='parent') return showParentDashboard();
+    if(!currentIdentity.onboarding_acknowledged) return showMemoryDisclosure(currentIdentity);
+    return enterChildApp(currentIdentity);
+  }catch(error){
+    showIdentity(`${brandBlock('连接遇到问题')}<h2>橙橙还没准备好</h2><p class="identity-lead">${safeText(identityErrorMessage(error))}</p><button class="ui-btn primary" onclick="bootstrapIdentity()">重新连接</button>`);
+  }
+}
+
+function showHouseholdSetup(){
+  showIdentity(`${brandBlock('先由家长完成一次设置')}
+    <h2>建立家庭空间</h2>
+    <p class="identity-lead">家长先设置家庭名称和密码，再为孩子创建各自的档案与访问码。</p>
+    <form class="identity-form" onsubmit="submitHouseholdSetup(event)">
+      <label class="field">家庭名称<input id="householdName" maxlength="50" value="我的家庭" autocomplete="organization" required></label>
+      <div class="form-row">
+        <label class="field">家长密码<input id="parentPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+        <label class="field">再次输入密码<input id="parentPasswordAgain" type="password" minlength="8" maxlength="128" autocomplete="new-password" required></label>
+      </div>
+      <div class="action-row"><button class="ui-btn primary" type="submit">建立家庭空间</button></div>
+    </form><div class="identity-error" id="identityError" role="alert"></div>`);
+}
+
+async function submitHouseholdSetup(event){
+  event.preventDefault();
+  const button=event.submitter;
+  const password=document.getElementById('parentPassword').value;
+  if(password!==document.getElementById('parentPasswordAgain').value){
+    return setIdentityError(new Error('password_mismatch'));
+  }
+  setIdentityBusy(button,true);
+  try{
+    const data=await requestJson('/api/identity/setup',{method:'POST',body:{
+      display_name:document.getElementById('householdName').value,
+      parent_password:password,
+    }});
+    currentIdentity=data.identity;
+    await showParentDashboard();
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+async function showChildPicker(){
+  try{
+    const data=await requestJson('/api/identity/profiles');
+    const profiles=Array.isArray(data.profiles)?data.profiles:[];
+    const profileHtml=profiles.length?profiles.map(profile=>`
+      <button class="profile-choice" type="button" onclick="openChildLogin('${safeText(profile.child_id)}')">
+        <span class="profile-avatar">${safeText(profile.avatar||'🙂')}</span>
+        <span><strong>${safeText(profile.display_name)}</strong><small>输入访问码进入</small></span>
+      </button>`).join(''):`<div class="empty-state">还没有儿童档案，请让家长先登录创建。</div>`;
+    showIdentity(`${brandBlock('选择现在使用橙橙的人')}<h2>今天是谁来找橙橙？</h2>
+      <div class="profile-grid">${profileHtml}</div>
+      <div class="action-row"><button class="ui-btn" onclick="showParentLogin()">家长入口</button></div>
+      <div class="identity-error" id="identityError" role="alert"></div>`);
+  }catch(error){
+    showIdentity(`${brandBlock('选择使用者')}<p class="identity-lead">${safeText(identityErrorMessage(error))}</p><button class="ui-btn primary" onclick="bootstrapIdentity()">重新加载</button>`);
+  }
+}
+
+async function openChildLogin(childId){
+  selectedChildId=childId;
+  const data=await requestJson('/api/identity/profiles');
+  const profile=(data.profiles||[]).find(item=>item.child_id===childId);
+  if(!profile) return showChildPicker();
+  showIdentity(`${brandBlock('儿童空间')}
+    <h2>${safeText(profile.avatar||'🙂')} ${safeText(profile.display_name)}</h2>
+    <p class="identity-lead">输入家长为你设置的数字访问码。</p>
+    <form class="identity-form" onsubmit="submitChildLogin(event)">
+      <label class="field">访问码<input id="childAccessCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="one-time-code" autofocus required></label>
+      <div class="action-row"><button class="ui-btn primary" type="submit">进入我的空间</button><button class="ui-btn quiet" type="button" onclick="showChildPicker()">返回选择</button></div>
+    </form><div class="identity-error" id="identityError" role="alert"></div>`);
+}
+
+async function submitChildLogin(event){
+  event.preventDefault();
+  const button=event.submitter;
+  setIdentityBusy(button,true);
+  try{
+    const data=await requestJson('/api/identity/child/login',{method:'POST',body:{
+      child_id:selectedChildId,access_code:document.getElementById('childAccessCode').value,
+    }});
+    currentIdentity=data.identity;
+    if(!currentIdentity.onboarding_acknowledged) showMemoryDisclosure(currentIdentity);
+    else await enterChildApp(currentIdentity);
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+function showParentLogin(){
+  showIdentity(`${brandBlock('家长空间')}
+    <h2>家长登录</h2><p class="identity-lead">管理儿童档案，并查看橙橙保存的长期重要记忆。</p>
+    <form class="identity-form" onsubmit="submitParentLogin(event)">
+      <label class="field">家长密码<input id="parentLoginPassword" type="password" autocomplete="current-password" required autofocus></label>
+      <div class="action-row"><button class="ui-btn primary" type="submit">进入家长空间</button><button class="ui-btn quiet" type="button" onclick="showChildPicker()">返回选择</button></div>
+    </form><div class="identity-error" id="identityError" role="alert"></div>`);
+}
+
+async function submitParentLogin(event){
+  event.preventDefault();
+  const button=event.submitter;
+  setIdentityBusy(button,true);
+  try{
+    const data=await requestJson('/api/identity/parent/login',{method:'POST',body:{parent_password:document.getElementById('parentLoginPassword').value}});
+    currentIdentity=data.identity;
+    await showParentDashboard();
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+async function showParentDashboard(){
+  try{
+    const data=await requestJson('/api/identity/children');
+    parentChildren=Array.isArray(data.children)?data.children:[];
+    const rows=parentChildren.length?parentChildren.map(child=>`<div class="child-row"><span class="profile-avatar">${safeText(child.avatar||'🙂')}</span><strong>${safeText(child.display_name)}</strong><button class="ui-btn" onclick="loadParentMemories('${safeText(child.child_id)}')">查看记忆</button></div>`).join(''):`<div class="empty-state">还没有儿童档案，先在下面创建一个。</div>`;
+    showIdentity(`${brandBlock('家长空间')}
+      <div class="dashboard-grid">
+        <section class="dashboard-section"><h2>儿童档案</h2><p class="identity-lead">每个孩子都有独立的访问码、对话上下文和长期记忆。</p><div class="child-list">${rows}</div>
+          <h3>创建儿童档案</h3>
+          <form class="identity-form" onsubmit="createChildProfile(event)" style="margin-top:12px">
+            <div class="form-row"><label class="field">孩子称呼<input id="newChildName" maxlength="24" placeholder="例如：小雨" required></label><label class="field">头像<input id="newChildAvatar" maxlength="16" value="🙂" required></label></div>
+            <label class="field">数字访问码<input id="newChildCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required></label>
+            <button class="ui-btn primary" type="submit">创建档案</button>
+          </form><div class="identity-error" id="identityError" role="alert"></div>
+          <div class="action-row"><button class="ui-btn quiet" onclick="switchProfile()">退出并切换使用者</button></div>
+        </section>
+        <section class="dashboard-section"><h2>长期重要记忆</h2><p class="identity-lead">这里只展示橙橙明确保存的长期记忆，不展示最近聊天内容。</p><div id="memoryPanel"><div class="empty-state">选择一个儿童档案查看。</div></div></section>
+      </div>`,{wide:true});
+  }catch(error){
+    if(error.status===401) return showParentLogin();
+    setIdentityError(error);
+  }
+}
+
+async function createChildProfile(event){
+  event.preventDefault();
+  const button=event.submitter;
+  setIdentityBusy(button,true,'正在创建');
+  try{
+    await requestJson('/api/identity/children',{method:'POST',body:{
+      display_name:document.getElementById('newChildName').value,
+      avatar:document.getElementById('newChildAvatar').value,
+      access_code:document.getElementById('newChildCode').value,
+    }});
+    await showParentDashboard();
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+function memoryTime(timestamp){
+  if(!timestamp) return '';
+  return new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'}).format(new Date(Number(timestamp)*1000));
+}
+
+async function loadParentMemories(childId){
+  const panel=document.getElementById('memoryPanel');
+  const child=parentChildren.find(item=>item.child_id===childId);
+  panel.innerHTML='<div class="empty-state">正在读取长期记忆。</div>';
+  try{
+    const data=await requestJson(`/api/identity/memories?child_id=${encodeURIComponent(childId)}`);
+    const memories=Array.isArray(data.memories)?data.memories:[];
+    if(!memories.length){ panel.innerHTML=`<div class="empty-state">${safeText(child&&child.display_name||'这个孩子')}还没有长期重要记忆。</div>`; return; }
+    panel.innerHTML=`<h3>${safeText(child&&child.avatar||'🙂')} ${safeText(child&&child.display_name||'儿童')}的记忆</h3><div class="memory-list">${memories.map(memory=>{
+      const archived=memory.status==='archived';
+      const meta=`<div class="memory-meta"><span>${safeText(memoryTime(memory.updated_at))}</span><span class="memory-status">${archived?'已归档':'正在使用'}</span></div>`;
+      if(memory.memory_type==='safety') return `<article class="memory-item safety">${meta}<strong>${safeText(SAFETY_RISK_LABELS[memory.risk_category]||'安全支持')}</strong><div>${safeText(SUPPORT_LABELS[memory.support_strategy]||'陪伴孩子寻找可信任的大人')}</div></article>`;
+      return `<article class="memory-item">${meta}<strong>${safeText(MEMORY_CATEGORY_LABELS[memory.category]||'重要记忆')}</strong><div>${safeText(memory.summary)}</div></article>`;
+    }).join('')}</div>`;
+  }catch(error){ panel.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
+function showMemoryDisclosure(identity){
+  showIdentity(`${brandBlock(`${safeText(identity.display_name||'你')}，认识橙橙前先说清楚一件事`)}
+    <h2>橙橙会怎样记住你</h2>
+    <p class="identity-lead">为了下次更懂你，橙橙可能会保存你主动分享的重要事情。</p>
+    <div class="disclosure-list">
+      <div class="disclosure-point"><span>🧠</span><div><strong>重要的事情可能会被长期记住</strong><br>比如你的喜好、重要关系、经历、闪光点和适合你的支持方式。</div></div>
+      <div class="disclosure-point"><span>👨‍👩‍👧</span><div><strong>家长可以看到这些长期重要记忆</strong><br>最近聊天内容不会出现在家长的长期记忆清单里。</div></div>
+      <div class="disclosure-point"><span>🛟</span><div><strong>遇到安全风险时，橙橙会优先帮你找可信任的大人</strong><br>安全记录只保留风险类型和支持方式，不保存事情的具体细节。</div></div>
+    </div>
+    <div class="action-row"><button class="ui-btn primary" id="ackButton" onclick="acknowledgeMemoryDisclosure()">我知道了，去找橙橙</button><button class="ui-btn quiet" onclick="switchProfile()">换一个使用者</button></div>
+    <div class="identity-error" id="identityError" role="alert"></div>`);
+}
+
+async function acknowledgeMemoryDisclosure(){
+  const button=document.getElementById('ackButton');
+  setIdentityBusy(button,true);
+  try{
+    const data=await requestJson('/api/identity/child/onboarding',{method:'POST',body:{}});
+    currentIdentity=data.identity;
+    await enterChildApp(currentIdentity,true);
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+async function enterChildApp(identity,firstEntry=false){
+  currentIdentity=identity;
+  let avatar='🙂';
+  try{
+    const data=await requestJson('/api/identity/profiles');
+    const profile=(data.profiles||[]).find(item=>item.child_id===identity.child_id);
+    if(profile) avatar=profile.avatar||avatar;
+  }catch (_error) {}
+  profileName.textContent=identity.display_name||'儿童';
+  profileAvatar.textContent=avatar;
+  identityShell.classList.add('hidden');
+  document.body.classList.add('app-ready');
+  chatHistory=[];
+  setTimeout(()=>{
+    if(firstEntry) say(`你好呀，<b>${safeText(identity.display_name||'新朋友')}</b>！我是橙橙。谢谢你先听我把记忆的事说清楚，我们一起玩吧！`,{keep:true,choices:[{text:'😊 好呀',primary:true,fn:home}]});
+    else { say(`欢迎回来，<b>${safeText(identity.display_name||'你')}</b>！今天想和我一起做什么？`,{keep:true}); setTimeout(home,1800); }
+  },300);
+}
+
+async function switchProfile(){
+  try { await requestJson('/api/identity/logout',{method:'POST',body:{}}); } catch (_error) {}
+  currentIdentity=null;
+  selectedChildId=null;
+  inQuest=false;
+  document.body.classList.remove('quest-mode');
+  resetQuestState();
+  await showChildPicker();
+}
 
 function say(text, opts={}){
   bubble.innerHTML = text;
@@ -629,18 +1013,7 @@ function poke(){
 function send(){ const v=input.value; if(!v.trim())return; input.value=''; userSay(v); }
 input.addEventListener('keydown',e=>{ if(e.key==='Enter') send(); });
 
-window.addEventListener('load', ()=>{
-  setTimeout(()=>{
-    if(firstMeet){
-      say('你好呀！我是<b>橙橙</b>，你的AI小伙伴！🍊<br><br>从今天起，我们一起长大、一起去解决真实世界的问题吧！',{keep:true,choices:[{text:'😊 很高兴认识你！',primary:true,fn:home}]});
-      localStorage.setItem('cc_met','1');
-    } else {
-      const hi=['你回来啦！我等你好久了～','今天想和我一起玩吗？','嘿嘿，见到你真开心！'];
-      say(hi[Math.floor(Math.random()*hi.length)]);
-      setTimeout(home, 2400);
-    }
-  }, 600);
-});
+window.addEventListener('load',bootstrapIdentity);
 function showReport(r){
   const card = document.getElementById('reportCard');
   const report = r && typeof r==='object' ? r : {};

@@ -9,5 +9,14 @@
     "host": "127.0.0.1",
     "port": 8899
   },
+  "identity": {
+    "database_path": "chengcheng/chengcheng.db",
+    "session_ttl_seconds": 1800,
+    "max_failed_attempts": 5,
+    "lockout_seconds": 300
+  },
+  "memory": {
+    "hot_context_messages": 20
+  },
   "quest_log": "chengcheng/quest_generation_log.jsonl"
 }

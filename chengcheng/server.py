@@ -3,14 +3,47 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> 讯飞 deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import json, os, requests
+import json, os, requests, sys
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.cookies import SimpleCookie
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # ============ 配置加载（从项目根的 config.json 读取） ============
 # config.json 位于本文件所在目录(chengcheng/)的上一级，路径相对解析，项目挪到任何机器都能跑。
 _HERE = Path(__file__).resolve().parent          # chengcheng/
-_CONFIG_PATH = _HERE.parent / 'config.json'       # 项目根/config.json
+_CONFIG_PATH = Path(
+    os.environ.get('CHENGCHENG_CONFIG_PATH', _HERE.parent / 'config.json')
+).expanduser().resolve()
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+try:
+    from .identity import (
+        AlreadyInitializedError,
+        AuthenticationError,
+        AuthorizationError,
+        IdentityStore,
+        LockedError,
+        NORMAL_MEMORY_CATEGORIES,
+        NotInitializedError,
+        SAFETY_RISK_CATEGORIES,
+        SAFETY_SUPPORT_STRATEGIES,
+        ValidationError,
+    )
+except ImportError:
+    from identity import (
+        AlreadyInitializedError,
+        AuthenticationError,
+        AuthorizationError,
+        IdentityStore,
+        LockedError,
+        NORMAL_MEMORY_CATEGORIES,
+        NotInitializedError,
+        SAFETY_RISK_CATEGORIES,
+        SAFETY_SUPPORT_STRATEGIES,
+        ValidationError,
+    )
 
 def _load_config():
     with open(_CONFIG_PATH, encoding='utf-8') as f:
@@ -21,10 +54,38 @@ BASE = _CONFIG['llm']['base_url'].rstrip('/')
 KEY = _CONFIG['llm']['api_key']
 MODEL = _CONFIG['llm']['model']
 
+_IDENTITY_CONFIG = _CONFIG.get('identity', {})
+_identity_db_value = _IDENTITY_CONFIG.get('database_path', 'chengcheng/chengcheng.db')
+_IDENTITY_DB_PATH = Path(_identity_db_value).expanduser()
+if not _IDENTITY_DB_PATH.is_absolute():
+    _IDENTITY_DB_PATH = (_HERE.parent / _IDENTITY_DB_PATH).resolve()
+_IDENTITY_SESSION_TTL = int(_IDENTITY_CONFIG.get('session_ttl_seconds', 1800))
+_IDENTITY_MAX_FAILED = int(_IDENTITY_CONFIG.get('max_failed_attempts', 5))
+_IDENTITY_LOCKOUT_SECONDS = int(_IDENTITY_CONFIG.get('lockout_seconds', 300))
+_IDENTITY_COOKIE = 'chengcheng_session'
+_MEMORY_CONFIG = _CONFIG.get('memory', {})
+_HOT_CONTEXT_LIMIT = max(
+    2, min(int(_MEMORY_CONFIG.get('hot_context_messages', 20)), 100)
+)
+_IDENTITY_STORE = None
+
+
+def get_identity_store():
+    global _IDENTITY_STORE
+    if _IDENTITY_STORE is None:
+        _IDENTITY_STORE = IdentityStore(
+            _IDENTITY_DB_PATH,
+            session_ttl_seconds=_IDENTITY_SESSION_TTL,
+            max_failed_attempts=_IDENTITY_MAX_FAILED,
+            lockout_seconds=_IDENTITY_LOCKOUT_SECONDS,
+        )
+    return _IDENTITY_STORE
+
 # 人格路径也支持配置（相对项目根解析），缺省回退到 chengcheng/persona.md
 _persona_rel = _CONFIG.get('persona_path', 'chengcheng/persona.md')
 _PERSONA_PATH = _HERE.parent / _persona_rel
-PERSONA = open(_PERSONA_PATH, encoding='utf-8').read().rstrip()
+with open(_PERSONA_PATH, encoding='utf-8') as _persona_file:
+    PERSONA = _persona_file.read().rstrip()
 
 DANGER = """
 
@@ -290,6 +351,197 @@ def llm(system, history, max_tokens=240):
         json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7},
         timeout=45)
     return r.json()["choices"][0]["message"]["content"].strip()
+
+
+MEMORY_SYSTEM = """
+
+## 长期记忆工具
+
+你可以自主决定何时使用长期记忆工具。只记对你和这个孩子的长期关系确实重要、未来仍有帮助的内容，不要把每句话都记下来。
+- 普通记忆适合稳定偏好、重要关系、重要经历、孩子的优势、以及孩子希望被怎样支持。
+- 回答涉及过去的事实而你不确定时，先主动检索记忆；不要假装记得。
+- 新信息修正旧信息时，先检索，再更新对应记忆。孩子明确说某条记忆不再适用时，可以归档。
+- 所有长期记忆都可能由父母查看。不要承诺秘密保存。
+- 一旦孩子透露自伤、霸凌、性伤害、虐待、忽视、网络诱骗、家庭暴力等具体安全风险，必须调用安全支持记忆工具，为以后持续采用合适的支持方式；绝不能写进普通记忆。安全工具只能保存抽象风险类别和支持策略，不保存姓名、地点、原话、具体经过或创伤细节。普通的短暂难过或生气不等于安全风险，不要滥用安全记忆。
+- 工具调用完成后，继续用橙橙自然、简短的伙伴语气回应，不向孩子展示工具参数或内部编号。
+"""
+
+MEMORY_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "recall_memories",
+            "description": "检索当前孩子的长期重要记忆。谈到过去事实或准备写入、更新、归档前使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "1到3个简短关键词；留空表示查看最近记忆。",
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_important",
+            "description": "保存普通长期重要记忆。严禁用于任何儿童安全、伤害或创伤信息。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string", "enum": list(NORMAL_MEMORY_CATEGORIES)},
+                    "summary": {
+                        "type": "string",
+                        "description": "简短、客观、面向未来的关系记忆，不复制整段对话。",
+                    },
+                },
+                "required": ["category", "summary"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_safety_support",
+            "description": "发现具体儿童安全风险时必须调用。只保存抽象风险类别和未来支持策略；没有自由文本字段。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "risk_category": {"type": "string", "enum": list(SAFETY_RISK_CATEGORIES)},
+                    "support_strategy": {
+                        "type": "string",
+                        "enum": list(SAFETY_SUPPORT_STRATEGIES),
+                    },
+                },
+                "required": ["risk_category", "support_strategy"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_important_memory",
+            "description": "用新事实更新一条已检索到的普通记忆。不能更新安全记忆。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "memory_id": {"type": "string"},
+                    "category": {"type": "string", "enum": list(NORMAL_MEMORY_CATEGORIES)},
+                    "summary": {"type": "string"},
+                },
+                "required": ["memory_id", "category", "summary"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "archive_memory",
+            "description": "归档当前孩子一条不再适用的普通长期记忆。安全支持记忆不能归档。",
+            "parameters": {
+                "type": "object",
+                "properties": {"memory_id": {"type": "string"}},
+                "required": ["memory_id"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+
+def execute_memory_tool(store, child_id, name, arguments):
+    if not isinstance(arguments, dict):
+        raise ValidationError("tool arguments must be an object")
+    if name == "recall_memories":
+        return {"memories": store.recall_memories(child_id, query=arguments.get("query", ""))}
+    if name == "remember_important":
+        return {
+            "memory": store.remember_important(
+                child_id,
+                category=arguments.get("category"),
+                summary=arguments.get("summary"),
+            )
+        }
+    if name == "remember_safety_support":
+        return {
+            "memory": store.remember_safety_support(
+                child_id,
+                risk_category=arguments.get("risk_category"),
+                support_strategy=arguments.get("support_strategy"),
+            )
+        }
+    if name == "update_important_memory":
+        return {
+            "memory": store.update_important_memory(
+                child_id,
+                arguments.get("memory_id"),
+                category=arguments.get("category"),
+                summary=arguments.get("summary"),
+            )
+        }
+    if name == "archive_memory":
+        return {
+            "memory": store.archive_memory(child_id, arguments.get("memory_id"))
+        }
+    raise ValidationError("unknown memory tool")
+
+
+def chat_with_memory(system, history, store, child_id, max_tokens=240):
+    messages = [{"role": "system", "content": system + MEMORY_SYSTEM}] + list(history)
+    for _ in range(4):
+        response = requests.post(
+            f"{BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+            json={
+                "model": MODEL,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": 0.7,
+                "tools": MEMORY_TOOLS,
+                "tool_choice": "auto",
+            },
+            timeout=45,
+        )
+        response.raise_for_status()
+        message = response.json()["choices"][0]["message"]
+        tool_calls = message.get("tool_calls") or []
+        if not tool_calls:
+            content = str(message.get("content") or "").strip()
+            if content:
+                return content
+            raise RuntimeError("memory chat returned no content")
+        messages.append(
+            {
+                "role": "assistant",
+                "content": message.get("content"),
+                "tool_calls": tool_calls,
+            }
+        )
+        for tool_call in tool_calls:
+            function = tool_call.get("function") or {}
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+                result = execute_memory_tool(
+                    store, child_id, function.get("name", ""), arguments
+                )
+            except (AuthorizationError, ValidationError, json.JSONDecodeError) as error:
+                result = {"error": str(error)}
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.get("id", ""),
+                    "name": function.get("name", ""),
+                    "content": json.dumps(result, ensure_ascii=False),
+                }
+            )
+    raise RuntimeError("memory chat exceeded tool round limit")
 
 HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
 SESSIONS = {}
@@ -569,36 +821,110 @@ def quest_opening(q):
                [], max_tokens=180)
 
 class H(BaseHTTPRequestHandler):
-    def _send(self, code, body, ctype='application/json; charset=utf-8'):
+    def _send(self, code, body, ctype='application/json; charset=utf-8', *, headers=None, cors=True):
         data = body.encode('utf-8') if isinstance(body, str) else body
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        if cors:
+            self.send_header('Access-Control-Allow-Origin', '*')
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
+
+    def _send_identity_json(self, code, payload, *, session_token=None, clear_session=False):
+        headers = {'Cache-Control': 'no-store'}
+        if session_token:
+            headers['Set-Cookie'] = (
+                f'{_IDENTITY_COOKIE}={session_token}; Path=/; HttpOnly; SameSite=Strict'
+            )
+        elif clear_session:
+            headers['Set-Cookie'] = (
+                f'{_IDENTITY_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'
+            )
+        self._send(
+            code,
+            json.dumps(payload, ensure_ascii=False),
+            headers=headers,
+            cors=False,
+        )
+
+    def _identity_token(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get('Cookie', ''))
+        except Exception:
+            return None
+        morsel = cookie.get(_IDENTITY_COOKIE)
+        return morsel.value if morsel else None
+
+    def _current_identity(self):
+        return get_identity_store().authenticate(self._identity_token())
+
+    def _require_parent(self):
+        identity = self._current_identity()
+        if identity is None:
+            raise AuthenticationError('authentication required')
+        if identity.role != 'parent':
+            raise AuthorizationError('parent authentication is required')
+        return identity
+
+    def _identity_error(self, error):
+        if isinstance(error, LockedError):
+            return self._send_identity_json(
+                429,
+                {'error': 'too_many_attempts', 'retry_after': error.retry_after},
+            )
+        if isinstance(error, ValidationError):
+            return self._send_identity_json(400, {'error': str(error)})
+        if isinstance(error, AlreadyInitializedError):
+            return self._send_identity_json(409, {'error': 'already_initialized'})
+        if isinstance(error, NotInitializedError):
+            return self._send_identity_json(409, {'error': 'not_initialized'})
+        if isinstance(error, AuthorizationError):
+            return self._send_identity_json(403, {'error': 'forbidden'})
+        if isinstance(error, AuthenticationError):
+            return self._send_identity_json(401, {'error': 'invalid_credentials'})
+        raise error
 
     def log_message(self, *a): pass
 
     def do_GET(self):
-        if self.path in ('/', '/index.html'):
+        if self.path.startswith('/api/identity/'):
+            self.handle_identity_get()
+        elif self.path in ('/', '/index.html'):
             self._send(200, HTML, 'text/html; charset=utf-8')
         else:
             self._send(404, '{"error":"not found"}')
 
     def do_OPTIONS(self):
+        if self.path.startswith('/api/identity/'):
+            self.send_response(204)
+            self.send_header('Allow', 'GET, POST, OPTIONS')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin','*')
         self.send_header('Access-Control-Allow-Headers','Content-Type')
         self.end_headers()
 
     def do_POST(self):
-        n = int(self.headers.get('Content-Length', 0))
         try:
-            body = json.loads(self.rfile.read(n).decode('utf-8'))
+            n = int(self.headers.get('Content-Length', 0))
+            if self.path == '/api/identity/logout' and n == 0:
+                body = {}
+            else:
+                body = json.loads(self.rfile.read(n).decode('utf-8'))
         except Exception as e:
+            payload = {"error": "invalid_json"}
+            if self.path.startswith('/api/identity/'):
+                return self._send_identity_json(400, payload)
             return self._send(400, json.dumps({"error": str(e)}))
-        if self.path == '/chat':
+        if self.path.startswith('/api/identity/'):
+            self.handle_identity_post(body)
+        elif self.path == '/chat':
             self.handle_chat(body)
         elif self.path == '/quest/start':
             self.handle_quest_start(body)
@@ -619,13 +945,153 @@ class H(BaseHTTPRequestHandler):
         else:
             self._send(404, '{"error":"not found"}')
 
-    def handle_chat(self, body):
-        history = body.get('history', [])
-        user = body.get('message', '')
+    def handle_identity_get(self):
+        store = get_identity_store()
+        request_url = urlsplit(self.path)
+        request_path = request_url.path
         try:
-            reply = llm(SYSTEM, history + [{"role":"user","content":user}])
+            if request_path == '/api/identity/status':
+                initialized = store.is_initialized()
+                identity = store.authenticate(self._identity_token()) if initialized else None
+                return self._send_identity_json(200, {
+                    'initialized': initialized,
+                    'authenticated': identity is not None,
+                    'identity': identity.as_dict() if identity else None,
+                })
+            if request_path == '/api/identity/profiles':
+                return self._send_identity_json(200, {'profiles': store.public_profiles()})
+            if request_path == '/api/identity/me':
+                identity = self._current_identity()
+                if identity is None:
+                    raise AuthenticationError('authentication required')
+                return self._send_identity_json(200, {'identity': identity.as_dict()})
+            if request_path == '/api/identity/children':
+                parent = self._require_parent()
+                return self._send_identity_json(200, {
+                    'children': store.list_children(parent.household_id),
+                })
+            if request_path == '/api/identity/memories':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'memories': store.list_memories_for_parent(parent, child_id),
+                })
+            return self._send_identity_json(404, {'error': 'not_found'})
+        except (
+            AlreadyInitializedError,
+            AuthenticationError,
+            AuthorizationError,
+            LockedError,
+            NotInitializedError,
+            ValidationError,
+        ) as error:
+            return self._identity_error(error)
+
+    def handle_identity_post(self, body):
+        if not isinstance(body, dict):
+            return self._send_identity_json(400, {'error': 'body_must_be_object'})
+        store = get_identity_store()
+        try:
+            if self.path == '/api/identity/setup':
+                household, token = store.setup_household(
+                    body.get('parent_password', ''),
+                    display_name=body.get('display_name', '我的家庭'),
+                )
+                identity = store.authenticate(token)
+                return self._send_identity_json(
+                    201,
+                    {'household': household, 'identity': identity.as_dict()},
+                    session_token=token,
+                )
+            if self.path == '/api/identity/parent/login':
+                token = store.login_parent(body.get('parent_password', ''))
+                identity = store.authenticate(token)
+                return self._send_identity_json(
+                    200,
+                    {'identity': identity.as_dict()},
+                    session_token=token,
+                )
+            if self.path == '/api/identity/children':
+                parent = self._require_parent()
+                child = store.create_child(
+                    parent,
+                    display_name=body.get('display_name', ''),
+                    access_code=body.get('access_code', ''),
+                    avatar=body.get('avatar', '🙂'),
+                )
+                return self._send_identity_json(201, {'child': child})
+            if self.path == '/api/identity/child/login':
+                token = store.login_child(
+                    body.get('child_id', ''), body.get('access_code', '')
+                )
+                identity = store.authenticate(token)
+                return self._send_identity_json(
+                    200,
+                    {'identity': identity.as_dict()},
+                    session_token=token,
+                )
+            if self.path == '/api/identity/child/onboarding':
+                identity = self._current_identity()
+                if identity is None:
+                    raise AuthenticationError('authentication required')
+                identity = store.acknowledge_child_onboarding(identity)
+                return self._send_identity_json(200, {'identity': identity.as_dict()})
+            if self.path == '/api/identity/logout':
+                store.logout(self._identity_token())
+                return self._send_identity_json(200, {'ok': True}, clear_session=True)
+            return self._send_identity_json(404, {'error': 'not_found'})
+        except (
+            AlreadyInitializedError,
+            AuthenticationError,
+            AuthorizationError,
+            LockedError,
+            NotInitializedError,
+            ValidationError,
+        ) as error:
+            return self._identity_error(error)
+
+    def handle_chat(self, body):
+        if not isinstance(body, dict):
+            return self._send(400, json.dumps({"error": "body_must_be_object"}))
+        user = body.get('message', '')
+        if not isinstance(user, str) or not user.strip():
+            return self._send(400, json.dumps({"error": "message_must_be_text"}))
+        user = user.strip()
+        if len(user) > 20_000:
+            return self._send(400, json.dumps({"error": "message_too_long"}))
+
+        identity = self._current_identity()
+        child_id = identity.child_id if identity and identity.role == 'child' else None
+        if child_id:
+            history = get_identity_store().load_hot_context(
+                child_id, limit=_HOT_CONTEXT_LIMIT
+            )
+        else:
+            history = body.get('history', [])
+            if not isinstance(history, list):
+                history = []
+        try:
+            prompt_history = history + [{"role":"user","content":user}]
+            if child_id:
+                reply = chat_with_memory(
+                    SYSTEM,
+                    prompt_history,
+                    get_identity_store(),
+                    child_id,
+                )
+            else:
+                reply = llm(SYSTEM, prompt_history)
         except Exception:
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
+        if child_id:
+            get_identity_store().append_hot_context_turn(
+                child_id,
+                user,
+                reply,
+                limit=_HOT_CONTEXT_LIMIT,
+            )
         self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
 
     def handle_quest_start(self, body):
@@ -949,7 +1415,9 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     port = 8899
+    identity_store = get_identity_store()
     print(f"橙橙后端已启动: http://127.0.0.1:{port}")
     print(f"模型: {MODEL}")
+    print(f"身份数据库: {_IDENTITY_DB_PATH} (schema v{identity_store.schema_version()})")
     print(f"任务库: {list(QUESTS.keys())} (结构化选项模式)")
     HTTPServer(('127.0.0.1', port), H).serve_forever()
