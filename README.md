@@ -20,7 +20,8 @@
 .
 ├── config.json              # 配置文件（LLM、人格路径、端口、日志）
 ├── chengcheng/              # 橙橙核心
-│   ├── server.py            # 后端（http.server, 127.0.0.1:8899 → 讯飞 deepseek-v4-pro）
+│   ├── server.py            # 后端（http.server, 127.0.0.1:8899 → deepseek-v4-pro）
+│   ├── speech.py            # MiniMax mmx CLI 文字转语音适配
 │   ├── index.html           # 前端原型
 │   ├── persona.md           # 橙橙的"灵魂"（system prompt，人格唯一定义）
 │   ├── mascot.jpg           # 吉祥物形象
@@ -37,17 +38,19 @@
 
 ```bash
 cd chengcheng
+# 需要先完成 mmx auth login，并确保 mmx 在 PATH 中
 python3 server.py
 # 浏览器打开 http://localhost:8899
 ```
 
-后端从项目根的 `config.json` 读取配置（LLM 密钥、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。
+后端从项目根的 `config.json` 读取配置（LLM、mmx 音色、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。中文语音转文字由 Chrome Web Speech API 在浏览器完成，原始录音不进入橙橙后端；文字转语音由后端调用 `mmx speech generate` 并通过 `/dev/stdout` 以内存方式接收，音频只在内存中返回，不写入数据库或文件。
 
 ## 配置 (config.json)
 
 ```json
 {
   "llm": { "base_url": "...", "api_key": "...", "model": "..." },
+  "speech": { "enabled": true, "command": "mmx", "voice": "Chinese (Mandarin)_Cute_Spirit", "model": "speech-2.8-hd" },
   "persona_path": "chengcheng/persona.md",
   "server": { "host": "127.0.0.1", "port": 8899 },
   "quest_log": "chengcheng/quest_generation_log.jsonl"

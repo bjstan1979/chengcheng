@@ -14,7 +14,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+MAX_AVATAR_IMAGE_BYTES = 500 * 1024
+AVATAR_IMAGE_MIME_TYPES = (
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+)
 _CHILD_CODE_RE = re.compile(r"^[0-9]{4,12}$")
 NORMAL_MEMORY_CATEGORIES = (
     "preference",
@@ -293,6 +300,21 @@ class IdentityStore:
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (4, int(time.time())),
                 )
+                version = 4
+
+            if version < 5:
+                child_columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(child_profiles)").fetchall()
+                }
+                if "avatar_image" not in child_columns:
+                    conn.execute("ALTER TABLE child_profiles ADD COLUMN avatar_image BLOB")
+                if "avatar_image_mime" not in child_columns:
+                    conn.execute("ALTER TABLE child_profiles ADD COLUMN avatar_image_mime TEXT")
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (5, int(time.time())),
+                )
         self._secure_database_files()
 
     @staticmethod
@@ -451,11 +473,16 @@ class IdentityStore:
         display_name: str,
         access_code: str,
         avatar: str = "",
+        avatar_image: bytes | None = None,
+        avatar_image_mime: str | None = None,
     ) -> dict:
         if parent_identity.role != "parent":
             raise AuthorizationError("parent authentication is required")
         name = self._clean_text(display_name, field="child display name", minimum=1, maximum=24)
         avatar_value = self._clean_text(avatar or "🙂", field="avatar", minimum=1, maximum=16)
+        image_value, image_mime = self._validate_avatar_image(
+            avatar_image, avatar_image_mime
+        )
         code = str(access_code or "")
         if not _CHILD_CODE_RE.fullmatch(code):
             raise ValidationError("child access code must contain 4-12 digits")
@@ -467,8 +494,9 @@ class IdentityStore:
                 """
                 INSERT INTO child_profiles(
                     id, household_id, display_name, avatar,
-                    access_code_hash, access_code_salt, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                    access_code_hash, access_code_salt, avatar_image,
+                    avatar_image_mime, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     child_id,
@@ -477,6 +505,8 @@ class IdentityStore:
                     avatar_value,
                     code_hash,
                     salt,
+                    image_value,
+                    image_mime,
                     now,
                     now,
                 ),
@@ -485,14 +515,111 @@ class IdentityStore:
             "child_id": child_id,
             "display_name": name,
             "avatar": avatar_value,
+            "has_avatar_image": image_value is not None,
             "active": True,
+        }
+
+    @staticmethod
+    def _validate_avatar_image(
+        avatar_image: bytes | None, avatar_image_mime: str | None
+    ) -> tuple[bytes | None, str | None]:
+        if avatar_image is None and avatar_image_mime is None:
+            return None, None
+        if not isinstance(avatar_image, bytes) or not avatar_image:
+            raise ValidationError("avatar image must not be empty")
+        if len(avatar_image) > MAX_AVATAR_IMAGE_BYTES:
+            raise ValidationError("avatar image must not exceed 500K")
+        mime = str(avatar_image_mime or "").lower().strip()
+        if mime not in AVATAR_IMAGE_MIME_TYPES:
+            raise ValidationError("avatar image type must be jpg, png, webp, or gif")
+        signatures = {
+            "image/jpeg": avatar_image.startswith(b"\xff\xd8\xff"),
+            "image/png": avatar_image.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/gif": avatar_image.startswith((b"GIF87a", b"GIF89a")),
+            "image/webp": (
+                len(avatar_image) >= 12
+                and avatar_image.startswith(b"RIFF")
+                and avatar_image[8:12] == b"WEBP"
+            ),
+        }
+        if not signatures[mime]:
+            raise ValidationError("avatar image content does not match its type")
+        return avatar_image, mime
+
+    def update_child(
+        self,
+        parent_identity: AuthenticatedIdentity,
+        child_id: str,
+        *,
+        display_name: str,
+        avatar: str,
+        change_avatar_image: bool = False,
+        avatar_image: bytes | None = None,
+        avatar_image_mime: str | None = None,
+    ) -> dict:
+        if parent_identity.role != "parent":
+            raise AuthorizationError("parent authentication is required")
+        name = self._clean_text(display_name, field="child display name", minimum=1, maximum=24)
+        avatar_value = self._clean_text(avatar or "🙂", field="avatar", minimum=1, maximum=16)
+        if change_avatar_image:
+            image_value, image_mime = self._validate_avatar_image(
+                avatar_image, avatar_image_mime
+            ) if avatar_image is not None else (None, None)
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            child = conn.execute(
+                """
+                SELECT id FROM child_profiles
+                WHERE id = ? AND household_id = ? AND active = 1
+                """,
+                (str(child_id or ""), parent_identity.household_id),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("child profile is outside this household")
+            if change_avatar_image:
+                conn.execute(
+                    """
+                    UPDATE child_profiles
+                    SET display_name = ?, avatar = ?, avatar_image = ?,
+                        avatar_image_mime = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (name, avatar_value, image_value, image_mime, now, child_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE child_profiles
+                    SET display_name = ?, avatar = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (name, avatar_value, now, child_id),
+                )
+            row = conn.execute(
+                """
+                SELECT id, display_name, avatar, active, created_at, updated_at,
+                       avatar_image IS NOT NULL AS has_avatar_image
+                FROM child_profiles WHERE id = ?
+                """,
+                (child_id,),
+            ).fetchone()
+        return {
+            "child_id": row["id"],
+            "display_name": row["display_name"],
+            "avatar": row["avatar"],
+            "has_avatar_image": bool(row["has_avatar_image"]),
+            "active": bool(row["active"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }
 
     def list_children(self, household_id: str) -> list[dict]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, display_name, avatar, active, created_at, updated_at
+                SELECT id, display_name, avatar, active, created_at, updated_at,
+                       avatar_image IS NOT NULL AS has_avatar_image
                 FROM child_profiles
                 WHERE household_id = ? AND active = 1
                 ORDER BY created_at, id
@@ -504,6 +631,7 @@ class IdentityStore:
                 "child_id": row["id"],
                 "display_name": row["display_name"],
                 "avatar": row["avatar"],
+                "has_avatar_image": bool(row["has_avatar_image"]),
                 "active": bool(row["active"]),
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
@@ -519,9 +647,24 @@ class IdentityStore:
                 "child_id": child["child_id"],
                 "display_name": child["display_name"],
                 "avatar": child["avatar"],
+                "has_avatar_image": child["has_avatar_image"],
             }
             for child in self.list_children(household["id"])
         ]
+
+    def get_public_avatar_image(self, child_id: str) -> tuple[bytes, str] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT avatar_image, avatar_image_mime
+                FROM child_profiles
+                WHERE id = ? AND active = 1 AND avatar_image IS NOT NULL
+                """,
+                (str(child_id or ""),),
+            ).fetchone()
+        if row is None:
+            return None
+        return bytes(row["avatar_image"]), row["avatar_image_mime"]
 
     def login_child(self, child_id: str, access_code: str) -> str:
         now = int(time.time())

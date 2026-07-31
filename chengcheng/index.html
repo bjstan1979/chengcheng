@@ -9,6 +9,7 @@
   html,body { height:100%; overflow:hidden; }
   body { background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); display:flex; flex-direction:column; user-select:none; }
   button,input { font:inherit; }
+  [hidden] { display:none !important; }
   button:focus-visible,input:focus-visible { outline:3px solid #7A4E32; outline-offset:3px; }
   body:not(.app-ready) .stage, body:not(.app-ready) .input-area, body:not(.app-ready) .profile-bar { display:none; }
 
@@ -37,7 +38,9 @@
   .profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:18px 0 22px; }
   .profile-choice { min-height:82px; display:flex; align-items:center; gap:13px; border:2px solid #EBC4AA; border-radius:16px; padding:14px 16px; background:#FFF9F4; color:#5A3A28; text-align:left; cursor:pointer; }
   .profile-choice:hover { border-color:#D95D25; }
-  .profile-avatar { width:48px; height:48px; display:grid; place-items:center; flex:0 0 48px; border-radius:50%; background:#FFE5D2; font-size:27px; }
+  .profile-avatar { position:relative; width:48px; height:48px; display:grid; place-items:center; flex:0 0 48px; overflow:hidden; border-radius:50%; background:#FFE5D2; font-size:27px; }
+  .profile-avatar img, #profileAvatar img, .avatar-preview img { position:absolute; inset:0; z-index:1; width:100%; height:100%; object-fit:cover; }
+  .profile-avatar .avatar-fallback { position:relative; z-index:0; }
   .profile-choice strong { display:block; font-size:18px; }
   .profile-choice small { display:block; margin-top:3px; color:#96705A; }
   .dashboard-grid { display:grid; grid-template-columns:minmax(280px,.8fr) minmax(320px,1.2fr); gap:24px; }
@@ -46,6 +49,21 @@
   .child-list { display:grid; gap:9px; margin:14px 0 22px; }
   .child-row { display:flex; align-items:center; gap:10px; padding:11px 12px; border-radius:13px; background:#FFF6EF; }
   .child-row .ui-btn { margin-left:auto; min-height:38px; padding:7px 11px; }
+  .child-actions { display:flex; gap:7px; margin-left:auto; }
+  .child-actions .ui-btn { margin-left:0; }
+  .avatar-editor { display:grid; grid-template-columns:96px minmax(0,1fr); gap:14px; align-items:center; padding:14px; border-radius:14px; background:#FFF6EF; }
+  .avatar-preview { position:relative; width:82px; height:82px; display:grid; place-items:center; overflow:hidden; border:2px solid #E9B996; border-radius:50%; background:#FFE5D2; font-size:38px; }
+  .avatar-upload { display:grid; gap:8px; min-width:0; }
+  .file-picker-label { position:relative; width:max-content; display:inline-flex; align-items:center; border:1px solid #D88A5D; border-radius:9px; padding:9px 13px; background:#fff; color:#704730; font-weight:700; cursor:pointer; }
+  .file-picker-label input { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; }
+  .file-picker-label:focus-within { outline:3px solid #7A4E32; outline-offset:3px; }
+  .upload-note { color:#876650; font-size:13px; line-height:1.5; }
+  .upload-note.error { color:#A5362B; font-weight:700; }
+  .remove-image-option { display:none; align-items:center; gap:8px; color:#704730; font-size:14px; }
+  .remove-image-option.show { display:flex; }
+  .remove-image-option input { width:18px; height:18px; }
+  .login-profile { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+  .login-profile h2 { margin:0; }
   .memory-list { display:grid; gap:10px; margin-top:14px; }
   .memory-item { border-left:4px solid #E8763A; padding:12px 14px; border-radius:4px 12px 12px 4px; background:#FFF7F1; line-height:1.55; }
   .memory-item.safety { border-left-color:#3F7C78; background:#F0F8F7; }
@@ -56,6 +74,7 @@
   .disclosure-point { display:flex; gap:12px; padding:14px; border-radius:14px; background:#FFF5ED; line-height:1.55; }
   .disclosure-point span { font-size:23px; }
   .profile-bar { position:fixed; top:12px; right:14px; z-index:15; display:flex; align-items:center; gap:8px; padding:7px 8px 7px 12px; border:1px solid rgba(255,255,255,.85); border-radius:16px; background:rgba(255,255,255,.76); color:#694735; box-shadow:0 8px 24px rgba(145,75,39,.12); backdrop-filter:blur(10px); }
+  #profileAvatar { position:relative; width:30px; height:30px; display:grid; place-items:center; overflow:hidden; flex:0 0 30px; border-radius:50%; background:#FFE5D2; }
   .profile-bar button { width:38px; height:38px; border:0; border-radius:10px; background:#FFF2E8; color:#694735; cursor:pointer; font-size:18px; }
   .profile-bar-name { font-weight:750; }
 
@@ -72,9 +91,12 @@
   @keyframes bob { from{transform:scale(1)} to{transform:scale(1.05)} }
 
   /* 气泡 */
-  .bubble { grid-area:bubble; position:relative; width:100%; background:#fff; border-radius:24px; padding:20px 26px; max-width:560px; min-width:300px; box-shadow:0 8px 30px rgba(230,120,50,.25); font-size:23px; color:#5A3A28; line-height:1.55; text-align:center; opacity:0; transition:opacity .3s; }
+  .bubble { grid-area:bubble; position:relative; width:100%; background:#fff; border-radius:24px; padding:20px 54px 34px 26px; max-width:560px; min-width:300px; box-shadow:0 8px 30px rgba(230,120,50,.25); font-size:23px; color:#5A3A28; line-height:1.55; text-align:center; opacity:0; transition:opacity .3s; }
   .bubble.show { opacity:1; }
   .bubble::after { content:''; position:absolute; top:50%; right:100%; transform:translateY(-50%); border:15px solid transparent; border-right-color:#fff; }
+  .bubble-audio-controls { position:absolute; right:12px; bottom:10px; display:flex; }
+  .bubble-audio-controls button { width:30px; height:30px; border:0; border-radius:50%; background:#FFF0E5; color:#694735; cursor:pointer; font-size:15px; line-height:30px; }
+  .bubble-audio-controls button:hover { background:#FFE0CC; }
 
   /* 选项按钮（冒险选择） */
   .choices { display:flex; flex-direction:column; gap:12px; width:100%; max-width:480px; margin-top:20px; }
@@ -131,11 +153,21 @@
   .data-card.fed { animation:flyIn .3s; }
 
   /* 输入区 */
-  .input-area { align-self:center; width:calc(100% - 32px); max-width:720px; margin:0 auto 18px; padding:10px; display:flex; gap:12px; background:rgba(255,255,255,.45); border:1px solid rgba(255,255,255,.8); border-radius:34px; box-shadow:0 10px 30px rgba(230,120,50,.12); }
-  .input-area input { flex:1; border:none; outline:none; background:rgba(255,255,255,.92); border-radius:28px; padding:18px 26px; font-size:21px; color:#5A3A28; box-shadow:0 4px 16px rgba(230,120,50,.15); }
+  .input-area { align-self:center; width:calc(100% - 32px); max-width:760px; margin:0 auto 18px; padding:10px; display:grid; grid-template-columns:74px minmax(0,1fr); grid-template-rows:auto auto; gap:8px 12px; align-items:center; background:rgba(255,255,255,.58); border:1px solid rgba(255,255,255,.9); border-radius:22px; box-shadow:0 10px 30px rgba(230,120,50,.12); }
+  .text-entry { min-width:0; display:flex; gap:10px; }
+  .input-area input { min-width:0; flex:1; border:none; outline:none; background:rgba(255,255,255,.96); border-radius:28px; padding:18px 26px; font-size:21px; color:#5A3A28; box-shadow:0 4px 16px rgba(230,120,50,.15); }
   .input-area input::placeholder { color:#C7A08A; }
   .send-btn { width:62px; height:62px; border:none; border-radius:50%; background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; font-size:26px; cursor:pointer; box-shadow:0 6px 20px rgba(255,122,61,.4); flex-shrink:0; }
   .send-btn:active { transform:scale(.92); }
+  .mic-btn { grid-row:1 / span 2; width:74px; height:74px; border:0; border-radius:50%; background:#287A63; color:#fff; font-size:31px; cursor:pointer; touch-action:none; user-select:none; box-shadow:0 7px 18px rgba(35,112,89,.3); transition:transform .15s,background .15s; }
+  .mic-btn:active,.mic-btn.recording { transform:scale(.94); background:#C64535; animation:voicePulse 1s infinite; }
+  .mic-btn:disabled { opacity:.55; cursor:default; animation:none; }
+  @keyframes voicePulse { 50%{box-shadow:0 0 0 10px rgba(198,69,53,.16)} }
+  .voice-meta { min-width:0; min-height:24px; display:flex; align-items:center; gap:8px; padding:0 8px; color:#76523E; font-size:14px; line-height:1.35; }
+  .voice-status { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .replay-btn { width:30px; height:30px; border:0; border-radius:50%; background:#FFF0E5; color:#694735; cursor:pointer; font-size:16px; flex:0 0 30px; }
+  .replay-btn[hidden] { display:none; }
+  .input-area audio { display:none; }
   .feed-btn:disabled { opacity:.55; cursor:default; }
 
   body.quest-mode .stage { justify-content:flex-start; }
@@ -151,6 +183,8 @@
     .identity-brand { margin-bottom:18px; }
     .identity-brand h1 { font-size:22px; }
     .form-row, .dashboard-grid { grid-template-columns:1fr; }
+    .avatar-editor { grid-template-columns:74px minmax(0,1fr); padding:12px; }
+    .avatar-preview { width:68px; height:68px; }
     .dashboard-section + .dashboard-section { border-left:0; border-top:1px solid #F0D7C6; padding:20px 0 0; }
     .profile-grid { grid-template-columns:1fr; }
     .profile-bar { top:7px; right:8px; max-width:calc(100% - 16px); }
@@ -158,7 +192,7 @@
     .stage { justify-content:flex-start; padding:72px 12px 18px; }
     .companion-row, body.quest-mode .companion-row { grid-template-columns:112px minmax(0,1fr); gap:14px; }
     .buddy img, body.quest-mode .buddy img { width:112px; height:112px; border-width:4px; }
-    .bubble { width:100%; min-width:0; padding:14px 15px; border-radius:18px; font-size:17px; }
+    .bubble { width:100%; min-width:0; padding:14px 42px 30px 15px; border-radius:18px; font-size:17px; }
     .bubble::after { border-width:11px; }
     .choices { gap:9px; margin-top:14px; padding-bottom:12px; }
     .choice { padding:13px 16px; border-width:2px; border-radius:15px; font-size:18px; }
@@ -167,9 +201,11 @@
     .data-card { min-height:104px; padding:11px 10px; font-size:15px; }
     .feed-zone .feed-btn { width:100%; padding:12px 16px; font-size:17px; }
     .tap-hint { margin-top:8px; padding-bottom:4px; }
-    .input-area { width:calc(100% - 20px); margin-bottom:10px; padding:7px; gap:8px; }
-    .input-area input { min-width:0; padding:14px 18px; font-size:18px; }
+    .input-area { width:calc(100% - 20px); margin-bottom:10px; padding:7px; grid-template-columns:64px minmax(0,1fr); gap:6px 8px; }
+    .input-area input { min-width:0; padding:14px 16px; font-size:18px; }
     .send-btn { width:52px; height:52px; font-size:22px; }
+    .mic-btn { width:64px; height:64px; font-size:27px; }
+    .voice-meta { padding:0 4px; font-size:13px; }
   }
 
   @media (max-width:340px) {
@@ -205,8 +241,13 @@
   <div class="tap-hint">点一点我，或跟我说话 👇</div>
 </div>
 <div class="input-area">
-  <input id="msgInput" type="text" placeholder="和橙橙说点什么…" autocomplete="off">
-  <button class="send-btn" onclick="send()">➤</button>
+  <button class="mic-btn" id="micButton" type="button" aria-label="按住说话" aria-pressed="false">🎙️</button>
+  <div class="text-entry">
+    <input id="msgInput" type="text" placeholder="也可以打字告诉橙橙…" autocomplete="off">
+    <button class="send-btn" type="button" aria-label="发送文字" onclick="send()">➤</button>
+  </div>
+  <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">按住话筒说话，松开就发送</span></div>
+  <audio id="replyAudio" preload="none"></audio>
 </div>
 
 <script>
@@ -215,6 +256,9 @@ const bubble = document.getElementById('bubble');
 const choicesEl = document.getElementById('choices');
 const input = document.getElementById('msgInput');
 const inputArea = document.querySelector('.input-area');
+const micButton = document.getElementById('micButton');
+const voiceStatus = document.getElementById('voiceStatus');
+const replyAudio = document.getElementById('replyAudio');
 const identityShell = document.getElementById('identityShell');
 const identityCard = document.getElementById('identityCard');
 const profileName = document.getElementById('profileName');
@@ -226,6 +270,23 @@ let chatHistory = [];
 let selectedChildId = null;
 let currentIdentity = null;
 let parentChildren = [];
+let editingChildId = null;
+let avatarUploadRejected = false;
+let avatarPreviewUrl = null;
+let voicePointerHeld = false;
+let voiceBusy = false;
+let voiceRecognition = null;
+let voiceTranscript = '';
+let voiceInterimTranscript = '';
+let voiceShouldSend = false;
+let voiceRecognitionFailed = false;
+let voiceMaxTimer = null;
+let replyAudioUrl = null;
+let audioPlaybackActive = false;
+let speechRequestId = 0;
+let currentReplyText = '';
+const MAX_AVATAR_IMAGE_BYTES = 500 * 1024;
+const AVATAR_IMAGE_TYPES = Object.freeze(['image/jpeg','image/png','image/webp','image/gif']);
 const MEMORY_CATEGORY_LABELS = Object.freeze({
   preference:'喜欢和偏好', relationship:'重要关系', important_event:'重要经历',
   strength:'闪光点', support_preference:'适合的支持方式',
@@ -277,6 +338,18 @@ function safeText(value){
   return holder.innerHTML;
 }
 
+function avatarImageUrl(profile){
+  return `/api/identity/avatar?child_id=${encodeURIComponent(profile.child_id)}`;
+}
+
+function avatarMarkup(profile,className='profile-avatar'){
+  const fallback=safeText(profile&&profile.avatar||'🙂');
+  const image=profile&&profile.has_avatar_image
+    ? `<img src="${safeText(avatarImageUrl(profile))}" alt="" onerror="this.remove()">`
+    : '';
+  return `<span class="${className}"><span class="avatar-fallback">${fallback}</span>${image}</span>`;
+}
+
 async function requestJson(path, options={}){
   const fetchOptions={method:options.method||'GET', headers:{}};
   if(Object.prototype.hasOwnProperty.call(options,'body')){
@@ -308,6 +381,9 @@ function identityErrorMessage(error){
   if(code.includes('parent password')) return '家长密码需要 8 到 128 个字符。';
   if(code.includes('child access code')) return '儿童访问码需要 4 到 12 位数字。';
   if(code.includes('display name')) return '请填写合适的名称。';
+  if(code.includes('500K')||code==='avatar_upload_rejected') return '头像图片不能超过 500K，请重新选择。';
+  if(code.includes('avatar image type')) return '头像只支持 JPG、PNG、WebP 或 GIF 图片。';
+  if(code.includes('avatar image content')||code.includes('base64')) return '这张图片无法识别，请重新选择有效图片。';
   return '这一步没有完成，请检查填写内容后再试。';
 }
 
@@ -387,7 +463,7 @@ async function showChildPicker(){
     const profiles=Array.isArray(data.profiles)?data.profiles:[];
     const profileHtml=profiles.length?profiles.map(profile=>`
       <button class="profile-choice" type="button" onclick="openChildLogin('${safeText(profile.child_id)}')">
-        <span class="profile-avatar">${safeText(profile.avatar||'🙂')}</span>
+        ${avatarMarkup(profile)}
         <span><strong>${safeText(profile.display_name)}</strong><small>输入访问码进入</small></span>
       </button>`).join(''):`<div class="empty-state">还没有儿童档案，请让家长先登录创建。</div>`;
     showIdentity(`${brandBlock('选择现在使用橙橙的人')}<h2>今天是谁来找橙橙？</h2>
@@ -405,7 +481,7 @@ async function openChildLogin(childId){
   const profile=(data.profiles||[]).find(item=>item.child_id===childId);
   if(!profile) return showChildPicker();
   showIdentity(`${brandBlock('儿童空间')}
-    <h2>${safeText(profile.avatar||'🙂')} ${safeText(profile.display_name)}</h2>
+    <div class="login-profile">${avatarMarkup(profile)}<h2>${safeText(profile.display_name)}</h2></div>
     <p class="identity-lead">输入家长为你设置的数字访问码。</p>
     <form class="identity-form" onsubmit="submitChildLogin(event)">
       <label class="field">访问码<input id="childAccessCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="one-time-code" autofocus required></label>
@@ -449,17 +525,24 @@ async function submitParentLogin(event){
 
 async function showParentDashboard(){
   try{
+    editingChildId=null;
+    resetAvatarPreviewUrl();
     const data=await requestJson('/api/identity/children');
     parentChildren=Array.isArray(data.children)?data.children:[];
-    const rows=parentChildren.length?parentChildren.map(child=>`<div class="child-row"><span class="profile-avatar">${safeText(child.avatar||'🙂')}</span><strong>${safeText(child.display_name)}</strong><button class="ui-btn" onclick="loadParentMemories('${safeText(child.child_id)}')">查看记忆</button></div>`).join(''):`<div class="empty-state">还没有儿童档案，先在下面创建一个。</div>`;
+    const rows=parentChildren.length?parentChildren.map(child=>`<div class="child-row">${avatarMarkup(child)}<strong>${safeText(child.display_name)}</strong><div class="child-actions"><button class="ui-btn" onclick="loadParentMemories('${safeText(child.child_id)}')">查看记忆</button><button class="ui-btn" onclick="beginEditChild('${safeText(child.child_id)}')">编辑</button></div></div>`).join(''):`<div class="empty-state">还没有儿童档案，先在下面创建一个。</div>`;
     showIdentity(`${brandBlock('家长空间')}
       <div class="dashboard-grid">
         <section class="dashboard-section"><h2>儿童档案</h2><p class="identity-lead">每个孩子都有独立的访问码、对话上下文和长期记忆。</p><div class="child-list">${rows}</div>
-          <h3>创建儿童档案</h3>
-          <form class="identity-form" onsubmit="createChildProfile(event)" style="margin-top:12px">
-            <div class="form-row"><label class="field">孩子称呼<input id="newChildName" maxlength="24" placeholder="例如：小雨" required></label><label class="field">头像<input id="newChildAvatar" maxlength="16" value="🙂" required></label></div>
-            <label class="field">数字访问码<input id="newChildCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required></label>
-            <button class="ui-btn primary" type="submit">创建档案</button>
+          <h3 id="childFormTitle">创建儿童档案</h3>
+          <form class="identity-form" id="childProfileForm" onsubmit="saveChildProfile(event)" style="margin-top:12px">
+            <div class="form-row"><label class="field">孩子称呼<input id="newChildName" maxlength="24" placeholder="例如：小雨" required></label><label class="field">备用表情<input id="newChildAvatar" maxlength="16" value="🙂" oninput="renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId))" required></label></div>
+            <div class="avatar-editor">
+              <div class="avatar-preview" id="avatarPreview"><span>🙂</span></div>
+              <div class="avatar-upload"><strong>头像照片</strong><label class="file-picker-label"><input id="newChildImage" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onchange="handleAvatarFileChange(event)"><span>选择照片</span></label><div class="upload-note" id="avatarUploadNote">支持 JPG、PNG、WebP、GIF，文件最大 500K。不上传时使用备用表情。</div><button class="ui-btn quiet" type="button" onclick="clearAvatarSelection()">清除已选照片</button></div>
+            </div>
+            <label class="remove-image-option" id="removeImageOption"><input id="removeChildImage" type="checkbox" onchange="updateAvatarPreviewForRemoval()">移除现有照片，改用备用表情</label>
+            <label class="field" id="childCodeField">数字访问码<input id="newChildCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required></label>
+            <div class="action-row"><button class="ui-btn primary" id="saveChildButton" type="submit">创建档案</button><button class="ui-btn quiet" id="cancelEditButton" type="button" onclick="cancelChildEdit()" hidden>取消编辑</button></div>
           </form><div class="identity-error" id="identityError" role="alert"></div>
           <div class="action-row"><button class="ui-btn quiet" onclick="switchProfile()">退出并切换使用者</button></div>
         </section>
@@ -471,16 +554,140 @@ async function showParentDashboard(){
   }
 }
 
-async function createChildProfile(event){
+async function imageFilePayload(file){
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  let binary='';
+  const chunkSize=0x8000;
+  for(let offset=0;offset<bytes.length;offset+=chunkSize){
+    binary+=String.fromCharCode(...bytes.subarray(offset,offset+chunkSize));
+  }
+  return {avatar_image_base64:btoa(binary),avatar_image_mime:file.type};
+}
+
+function resetAvatarPreviewUrl(){
+  if(avatarPreviewUrl){ URL.revokeObjectURL(avatarPreviewUrl); avatarPreviewUrl=null; }
+}
+
+function setAvatarUploadNote(text,isError=false){
+  const note=document.getElementById('avatarUploadNote');
+  if(!note) return;
+  note.textContent=text;
+  note.classList.toggle('error',isError);
+}
+
+function renderAvatarPreview(profile=null,file=null){
+  const preview=document.getElementById('avatarPreview');
+  if(!preview) return;
+  resetAvatarPreviewUrl();
+  const fallback=safeText(document.getElementById('newChildAvatar').value||'🙂');
+  if(file){
+    avatarPreviewUrl=URL.createObjectURL(file);
+    preview.innerHTML=`<span>${fallback}</span><img src="${safeText(avatarPreviewUrl)}" alt="头像预览">`;
+  }else if(profile&&profile.has_avatar_image&&!document.getElementById('removeChildImage').checked){
+    preview.innerHTML=`<span>${fallback}</span><img src="${safeText(avatarImageUrl(profile))}" alt="当前头像">`;
+  }else{
+    preview.innerHTML=`<span>${fallback}</span>`;
+  }
+}
+
+function handleAvatarFileChange(event){
+  const file=event.target.files&&event.target.files[0];
+  avatarUploadRejected=false;
+  if(!file){ renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId)); return; }
+  if(!AVATAR_IMAGE_TYPES.includes(file.type)){
+    avatarUploadRejected=true;
+    event.target.value='';
+    setAvatarUploadNote('请选择 JPG、PNG、WebP 或 GIF 图片。',true);
+    renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId));
+    return;
+  }
+  if(file.size>MAX_AVATAR_IMAGE_BYTES){
+    avatarUploadRejected=true;
+    event.target.value='';
+    setAvatarUploadNote(`这张图片有 ${Math.ceil(file.size/1024)}K，超过 500K，请换一张更小的图片。`,true);
+    renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId));
+    return;
+  }
+  const remove=document.getElementById('removeChildImage');
+  if(remove) remove.checked=false;
+  setAvatarUploadNote(`已选择 ${file.name}，${Math.ceil(file.size/1024)}K。`);
+  renderAvatarPreview(null,file);
+}
+
+function clearAvatarSelection(){
+  const input=document.getElementById('newChildImage');
+  if(input) input.value='';
+  avatarUploadRejected=false;
+  setAvatarUploadNote('支持 JPG、PNG、WebP、GIF，文件最大 500K。不上传时使用备用表情。');
+  renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId));
+}
+
+function updateAvatarPreviewForRemoval(){
+  const input=document.getElementById('newChildImage');
+  if(document.getElementById('removeChildImage').checked&&input) input.value='';
+  renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId));
+}
+
+function beginEditChild(childId){
+  const child=parentChildren.find(item=>item.child_id===childId);
+  if(!child) return;
+  editingChildId=childId;
+  avatarUploadRejected=false;
+  document.getElementById('childFormTitle').textContent='编辑儿童档案';
+  document.getElementById('newChildName').value=child.display_name;
+  document.getElementById('newChildAvatar').value=child.avatar||'🙂';
+  document.getElementById('newChildImage').value='';
+  document.getElementById('newChildCode').required=false;
+  document.getElementById('childCodeField').hidden=true;
+  document.getElementById('saveChildButton').textContent='保存修改';
+  document.getElementById('cancelEditButton').hidden=false;
+  document.getElementById('removeImageOption').classList.toggle('show',child.has_avatar_image);
+  document.getElementById('removeChildImage').checked=false;
+  setAvatarUploadNote(child.has_avatar_image?'当前已有头像照片，选择新图片可以替换。':'当前使用备用表情，可以选择一张头像照片。');
+  renderAvatarPreview(child);
+  document.getElementById('childProfileForm').scrollIntoView({behavior:'smooth',block:'nearest'});
+}
+
+function cancelChildEdit(){
+  editingChildId=null;
+  avatarUploadRejected=false;
+  resetAvatarPreviewUrl();
+  document.getElementById('childProfileForm').reset();
+  document.getElementById('childFormTitle').textContent='创建儿童档案';
+  document.getElementById('newChildAvatar').value='🙂';
+  document.getElementById('newChildCode').required=true;
+  document.getElementById('childCodeField').hidden=false;
+  document.getElementById('saveChildButton').textContent='创建档案';
+  document.getElementById('cancelEditButton').hidden=true;
+  document.getElementById('removeImageOption').classList.remove('show');
+  clearAvatarSelection();
+}
+
+async function saveChildProfile(event){
   event.preventDefault();
+  if(avatarUploadRejected){
+    setIdentityError(new Error('avatar_upload_rejected'));
+    return;
+  }
   const button=event.submitter;
-  setIdentityBusy(button,true,'正在创建');
+  setIdentityBusy(button,true,editingChildId?'正在保存':'正在创建');
   try{
-    await requestJson('/api/identity/children',{method:'POST',body:{
+    const body={
       display_name:document.getElementById('newChildName').value,
       avatar:document.getElementById('newChildAvatar').value,
-      access_code:document.getElementById('newChildCode').value,
-    }});
+    };
+    const imageInput=document.getElementById('newChildImage');
+    const file=imageInput.files&&imageInput.files[0];
+    if(file) Object.assign(body,await imageFilePayload(file));
+    if(editingChildId){
+      body.child_id=editingChildId;
+      body.remove_avatar_image=document.getElementById('removeChildImage').checked;
+      await requestJson('/api/identity/children/update',{method:'POST',body});
+    }else{
+      body.access_code=document.getElementById('newChildCode').value;
+      await requestJson('/api/identity/children',{method:'POST',body});
+    }
+    resetAvatarPreviewUrl();
     await showParentDashboard();
   }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
 }
@@ -498,7 +705,7 @@ async function loadParentMemories(childId){
     const data=await requestJson(`/api/identity/memories?child_id=${encodeURIComponent(childId)}`);
     const memories=Array.isArray(data.memories)?data.memories:[];
     if(!memories.length){ panel.innerHTML=`<div class="empty-state">${safeText(child&&child.display_name||'这个孩子')}还没有长期重要记忆。</div>`; return; }
-    panel.innerHTML=`<h3>${safeText(child&&child.avatar||'🙂')} ${safeText(child&&child.display_name||'儿童')}的记忆</h3><div class="memory-list">${memories.map(memory=>{
+    panel.innerHTML=`<div class="login-profile">${avatarMarkup(child||{})}<h3>${safeText(child&&child.display_name||'儿童')}的记忆</h3></div><div class="memory-list">${memories.map(memory=>{
       const archived=memory.status==='archived';
       const meta=`<div class="memory-meta"><span>${safeText(memoryTime(memory.updated_at))}</span><span class="memory-status">${archived?'已归档':'正在使用'}</span></div>`;
       if(memory.memory_type==='safety') return `<article class="memory-item safety">${meta}<strong>${safeText(SAFETY_RISK_LABELS[memory.risk_category]||'安全支持')}</strong><div>${safeText(SUPPORT_LABELS[memory.support_strategy]||'陪伴孩子寻找可信任的大人')}</div></article>`;
@@ -532,14 +739,15 @@ async function acknowledgeMemoryDisclosure(){
 
 async function enterChildApp(identity,firstEntry=false){
   currentIdentity=identity;
-  let avatar='🙂';
+  let profile=null;
   try{
     const data=await requestJson('/api/identity/profiles');
-    const profile=(data.profiles||[]).find(item=>item.child_id===identity.child_id);
-    if(profile) avatar=profile.avatar||avatar;
+    profile=(data.profiles||[]).find(item=>item.child_id===identity.child_id)||null;
   }catch (_error) {}
   profileName.textContent=identity.display_name||'儿童';
-  profileAvatar.textContent=avatar;
+  profileAvatar.innerHTML=profile&&profile.has_avatar_image
+    ? `<span>${safeText(profile.avatar||'🙂')}</span><img src="${safeText(avatarImageUrl(profile))}" alt="">`
+    : safeText(profile&&profile.avatar||'🙂');
   identityShell.classList.add('hidden');
   document.body.classList.add('app-ready');
   chatHistory=[];
@@ -550,6 +758,8 @@ async function enterChildApp(identity,firstEntry=false){
 }
 
 async function switchProfile(){
+  await stopVoiceRecording(false);
+  stopReplyAudio();
   try { await requestJson('/api/identity/logout',{method:'POST',body:{}}); } catch (_error) {}
   currentIdentity=null;
   selectedChildId=null;
@@ -561,10 +771,23 @@ async function switchProfile(){
 
 function say(text, opts={}){
   bubble.innerHTML = text;
+  currentReplyText = opts.voiceText || '';
+  if(currentReplyText){
+    const controls=document.createElement('span');
+    controls.className='bubble-audio-controls';
+    const pause=document.createElement('button');
+    pause.type='button';
+    pause.setAttribute('aria-label','暂停橙橙语音');
+    pause.title='暂停橙橙语音';
+    pause.textContent='⏸';
+    pause.onclick=()=>toggleReplyPause(pause);
+    controls.append(pause);
+    bubble.appendChild(controls);
+  }
   bubble.classList.add('show');
   buddy.classList.add('talking');
   clearTimeout(window._t);
-  window._t = setTimeout(()=>buddy.classList.remove('talking'), 1200);
+  window._t = setTimeout(()=>{ if(!audioPlaybackActive) buddy.classList.remove('talking'); }, 1200);
   if(opts.choices) renderChoices(opts.choices); else choicesEl.innerHTML='';
   if(opts.keep) return;
   clearTimeout(window._hide);
@@ -583,7 +806,7 @@ function renderChoices(list){
 
 // 显示/隐藏输入区（任务中用选项，隐藏输入框减少干扰）
 function setInputVisible(v){
-  inputArea.style.display = v ? 'flex' : 'none';
+  inputArea.style.display = v ? 'grid' : 'none';
 }
 
 function textHtml(value){
@@ -639,8 +862,206 @@ function resetQuestState(){
 }
 
 /* ============ 普通聊天 ============ */
+function setVoiceStatus(message){
+  voiceStatus.textContent=message;
+}
+
+function setVoiceBusy(busy){
+  voiceBusy=busy;
+  micButton.disabled=busy;
+}
+
+function stopReplyAudio(clearSource=true){
+  speechRequestId+=1;
+  replyAudio.pause();
+  audioPlaybackActive=false;
+  buddy.classList.remove('talking');
+  if(clearSource){
+    replyAudio.removeAttribute('src');
+    replyAudio.load();
+    if(replyAudioUrl){ URL.revokeObjectURL(replyAudioUrl); replyAudioUrl=null; }
+  }
+}
+
+function voiceErrorMessage(error){
+  const code=String(error&&error.message||error||'');
+  if(code==='no-speech') return '我刚才没听清，再按住话筒说一次吧';
+  if(code==='speech_not_configured') return '语音还没准备好，可以先打字告诉我';
+  if(code==='speech_service_unavailable') return '语音网络暂时不顺，可以再试一次或先打字';
+  if(code==='not-allowed'||code==='service-not-allowed') return '需要家长在浏览器里允许麦克风';
+  if(code==='audio-capture') return '没有找到可用的麦克风，可以先打字';
+  if(code==='network') return '语音识别网络暂时不顺，可以再试一次';
+  if(code==='speech-recognition-unsupported') return '这个浏览器暂时不能听写，可以先打字';
+  return '我没能听到这句话，再试一次吧';
+}
+
+async function beginVoiceRecording(event){
+  event.preventDefault();
+  if(voiceBusy||voiceRecognition||inQuest) return;
+  const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!Recognition){
+    const message=voiceErrorMessage(new Error('speech-recognition-unsupported'));
+    setVoiceStatus(message);
+    say(`${message}～`,{keep:true});
+    return;
+  }
+  voicePointerHeld=true;
+  voiceTranscript='';
+  voiceInterimTranscript='';
+  voiceShouldSend=false;
+  voiceRecognitionFailed=false;
+  stopReplyAudio();
+  setVoiceStatus('请允许浏览器使用麦克风');
+  const recognition=new Recognition();
+  voiceRecognition=recognition;
+  recognition.lang='zh-CN';
+  recognition.continuous=true;
+  recognition.interimResults=true;
+  recognition.maxAlternatives=1;
+  recognition.onstart=()=>{
+    if(voiceRecognition!==recognition) return;
+    micButton.classList.add('recording');
+    micButton.setAttribute('aria-pressed','true');
+    setVoiceStatus('正在听你说，松开就发送');
+  };
+  recognition.onresult=resultEvent=>{
+    if(voiceRecognition!==recognition) return;
+    let interim='';
+    for(let index=resultEvent.resultIndex;index<resultEvent.results.length;index++){
+      const result=resultEvent.results[index];
+      const text=String(result[0]&&result[0].transcript||'');
+      if(result.isFinal) voiceTranscript+=text;
+      else interim+=text;
+    }
+    voiceInterimTranscript=interim;
+    const heard=`${voiceTranscript}${voiceInterimTranscript}`.trim();
+    setVoiceStatus(heard?`听到：${heard}`:'正在听你说，松开就发送');
+  };
+  recognition.onerror=errorEvent=>{
+    if(voiceRecognition!==recognition) return;
+    const code=String(errorEvent.error||'recognition-failed');
+    if(code==='aborted'&&!voiceShouldSend) return;
+    voiceRecognitionFailed=true;
+    voiceShouldSend=false;
+    const message=voiceErrorMessage(new Error(code));
+    setVoiceStatus(message);
+    say(`${message}～`,{keep:true});
+  };
+  recognition.onend=()=>finishVoiceRecognition(recognition);
+  try{
+    recognition.start();
+    voiceMaxTimer=setTimeout(()=>{
+      voicePointerHeld=false;
+      stopVoiceRecording(true);
+    },55000);
+  }catch(error){
+    voicePointerHeld=false;
+    voiceRecognition=null;
+    const message=voiceErrorMessage(error);
+    setVoiceStatus(message);
+    say(`${message}～`,{keep:true});
+  }
+}
+
+async function finishVoiceRecognition(recognition){
+  if(voiceRecognition!==recognition) return;
+  const endedWhileHeld=voicePointerHeld;
+  voiceRecognition=null;
+  voicePointerHeld=false;
+  if(endedWhileHeld&&!voiceRecognitionFailed) voiceShouldSend=true;
+  if(voiceMaxTimer){ clearTimeout(voiceMaxTimer); voiceMaxTimer=null; }
+  micButton.classList.remove('recording');
+  micButton.setAttribute('aria-pressed','false');
+  if(voiceRecognitionFailed){
+    voiceTranscript='';
+    voiceInterimTranscript='';
+    return;
+  }
+  const transcript=`${voiceTranscript}${voiceInterimTranscript}`.trim();
+  voiceTranscript='';
+  voiceInterimTranscript='';
+  if(!voiceShouldSend){
+    setVoiceStatus('按住话筒说话，松开就发送');
+    return;
+  }
+  if(!transcript){
+    const message=voiceErrorMessage(new Error('no-speech'));
+    setVoiceStatus(message);
+    say('我刚才没听清，再按住话筒说一次吧～',{keep:true});
+    return;
+  }
+  setVoiceStatus(`你说：${transcript}`);
+  await userSay(transcript);
+}
+
+async function stopVoiceRecording(sendAudio=true){
+  voicePointerHeld=false;
+  voiceShouldSend=sendAudio;
+  if(voiceMaxTimer){ clearTimeout(voiceMaxTimer); voiceMaxTimer=null; }
+  const recognition=voiceRecognition;
+  if(!recognition){
+    micButton.classList.remove('recording');
+    micButton.setAttribute('aria-pressed','false');
+    return;
+  }
+  try {
+    if(sendAudio) recognition.stop();
+    else recognition.abort();
+  } catch (_error) {
+    await finishVoiceRecognition(recognition);
+  }
+}
+
+async function playReplySpeech(text){
+  stopReplyAudio();
+  const requestId=speechRequestId;
+  setVoiceStatus('橙橙正在准备声音…');
+  try{
+    const response=await fetch('/api/speech/synthesize',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),
+    });
+    if(!response.ok){
+      let data={}; try { data=await response.json(); } catch (_error) {}
+      throw new Error(data.error||'speech_service_unavailable');
+    }
+    const audioBlob=await response.blob();
+    if(requestId!==speechRequestId) return;
+    replyAudioUrl=URL.createObjectURL(audioBlob);
+    replyAudio.src=replyAudioUrl;
+    try{
+      await replyAudio.play();
+      setVoiceStatus('橙橙正在说话');
+    }catch (_error){
+      setVoiceStatus('点一下小喇叭，就能听橙橙说话');
+    }
+  }catch(_error){
+    setVoiceStatus('这次声音没连上，文字还在这里');
+  }
+}
+
+function toggleReplyPause(button){
+  if(!currentReplyText||!replyAudio.src) return;
+  if(replyAudio.paused||replyAudio.ended){
+    replyAudio.play().then(()=>{
+      button.textContent='⏸';
+      button.setAttribute('aria-label','暂停橙橙语音');
+      button.title='暂停橙橙语音';
+      setVoiceStatus('橙橙正在说话');
+    }).catch(()=>setVoiceStatus('声音播放失败，可以再试一次'));
+  }else{
+    replyAudio.pause();
+    button.textContent='▶';
+    button.setAttribute('aria-label','继续橙橙语音');
+    button.title='继续橙橙语音';
+    setVoiceStatus('橙橙语音已暂停');
+  }
+}
+
 async function userSay(text){
   text=(text||'').trim(); if(!text) return;
+  stopReplyAudio();
+  setVoiceBusy(true);
+  setVoiceStatus('橙橙正在想…');
   say('……', {keep:true});
   try{
     const r = await fetch('/chat', {
@@ -648,17 +1069,24 @@ async function userSay(text){
       body: JSON.stringify({message:text, history:chatHistory, session:SID})
     });
     const d = await r.json();
+    if(!r.ok) throw new Error(d.error||'chat_failed');
     chatHistory.push({role:'user', content:text});
     chatHistory.push({role:'assistant', content:d.reply});
     if(chatHistory.length>20) chatHistory = chatHistory.slice(-20);
-    say(textHtml(d.reply), {keep:true, choices:[{text:'🏠 回到主页', fn:home}]});
+    say(textHtml(d.reply), {keep:true, voiceText:d.reply, choices:[{text:'🏠 回到主页', fn:home}]});
+    await playReplySpeech(d.reply);
   }catch(e){
     say('橙橙好像没连上网络，检查一下后端服务启动了没～');
+    setVoiceStatus('网络暂时不顺，可以再试一次');
+  }finally{
+    setVoiceBusy(false);
   }
 }
 
 /* ============ 动态冒险任务播放器 ============ */
 function startQuest(){
+  stopVoiceRecording(false);
+  stopReplyAudio();
   resetQuestState();
   inQuest = true;
   document.body.classList.add('quest-mode');
@@ -978,6 +1406,7 @@ async function chooseOption(choiceText){
 }
 
 function exitQuest(){
+  stopReplyAudio();
   inQuest = false;
   document.body.classList.remove('quest-mode');
   resetQuestState();
@@ -989,6 +1418,7 @@ function exitQuest(){
 }
 
 function home(){
+  stopReplyAudio();
   inQuest = false;
   document.body.classList.remove('quest-mode');
   resetQuestState();
@@ -1012,6 +1442,34 @@ function poke(){
 
 function send(){ const v=input.value; if(!v.trim())return; input.value=''; userSay(v); }
 input.addEventListener('keydown',e=>{ if(e.key==='Enter') send(); });
+micButton.addEventListener('pointerdown',event=>{
+  try { micButton.setPointerCapture(event.pointerId); } catch (_error) {}
+  beginVoiceRecording(event);
+});
+micButton.addEventListener('pointerup',event=>{ event.preventDefault(); stopVoiceRecording(true); });
+micButton.addEventListener('pointercancel',event=>{ event.preventDefault(); stopVoiceRecording(false); });
+micButton.addEventListener('keydown',event=>{
+  if((event.key===' '||event.key==='Enter')&&!event.repeat) beginVoiceRecording(event);
+});
+micButton.addEventListener('keyup',event=>{
+  if(event.key===' '||event.key==='Enter'){ event.preventDefault(); stopVoiceRecording(true); }
+});
+replyAudio.addEventListener('play',()=>{ audioPlaybackActive=true; buddy.classList.add('talking'); });
+replyAudio.addEventListener('ended',()=>{
+  audioPlaybackActive=false;
+  buddy.classList.remove('talking');
+  const pause=bubble.querySelector('.bubble-audio-controls button');
+  if(pause){ pause.textContent='▶'; pause.setAttribute('aria-label','继续橙橙语音'); pause.title='继续橙橙语音'; }
+  setVoiceStatus('按住话筒，继续和橙橙说话');
+});
+replyAudio.addEventListener('pause',()=>{
+  if(!replyAudio.ended){
+    audioPlaybackActive=false;
+    buddy.classList.remove('talking');
+    const pause=bubble.querySelector('.bubble-audio-controls button');
+    if(pause){ pause.textContent='▶'; pause.setAttribute('aria-label','继续橙橙语音'); pause.title='继续橙橙语音'; }
+  }
+});
 
 window.addEventListener('load',bootstrapIdentity);
 function showReport(r){

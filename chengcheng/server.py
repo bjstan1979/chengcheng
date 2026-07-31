@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""橙橙后端代理：浏览器 -> 本地服务 -> 讯飞 deepseek-v4-pro
+"""橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import json, os, requests, sys
+import base64, json, os, requests, sys
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -25,11 +25,19 @@ try:
         AuthorizationError,
         IdentityStore,
         LockedError,
+        MAX_AVATAR_IMAGE_BYTES,
         NORMAL_MEMORY_CATEGORIES,
         NotInitializedError,
         SAFETY_RISK_CATEGORIES,
         SAFETY_SUPPORT_STRATEGIES,
         ValidationError,
+    )
+    from .speech import (
+        SpeechError,
+        SpeechNotConfiguredError,
+        SpeechProviderError,
+        SpeechValidationError,
+        MmxSpeechClient,
     )
 except ImportError:
     from identity import (
@@ -38,11 +46,19 @@ except ImportError:
         AuthorizationError,
         IdentityStore,
         LockedError,
+        MAX_AVATAR_IMAGE_BYTES,
         NORMAL_MEMORY_CATEGORIES,
         NotInitializedError,
         SAFETY_RISK_CATEGORIES,
         SAFETY_SUPPORT_STRATEGIES,
         ValidationError,
+    )
+    from speech import (
+        SpeechError,
+        SpeechNotConfiguredError,
+        SpeechProviderError,
+        SpeechValidationError,
+        MmxSpeechClient,
     )
 
 def _load_config():
@@ -68,6 +84,10 @@ _HOT_CONTEXT_LIMIT = max(
     2, min(int(_MEMORY_CONFIG.get('hot_context_messages', 20)), 100)
 )
 _IDENTITY_STORE = None
+_SPEECH_CONFIG = _CONFIG.get('speech', {})
+_SPEECH_CLIENT = None
+_MAX_IDENTITY_REQUEST_BYTES = 800 * 1024
+_MAX_SPEECH_REQUEST_BYTES = 64 * 1024
 
 
 def get_identity_store():
@@ -80,6 +100,39 @@ def get_identity_store():
             lockout_seconds=_IDENTITY_LOCKOUT_SECONDS,
         )
     return _IDENTITY_STORE
+
+
+def get_speech_client():
+    global _SPEECH_CLIENT
+    if _SPEECH_CLIENT is None:
+        if not _SPEECH_CONFIG.get('enabled', False):
+            raise SpeechNotConfiguredError('speech is disabled')
+        _SPEECH_CLIENT = MmxSpeechClient(
+            command=_SPEECH_CONFIG.get('command', 'mmx'),
+            voice=_SPEECH_CONFIG.get(
+                'voice', 'Chinese (Mandarin)_Cute_Spirit'
+            ),
+            model=_SPEECH_CONFIG.get('model', 'speech-2.8-hd'),
+            timeout=_SPEECH_CONFIG.get('timeout_seconds', 45),
+        )
+    return _SPEECH_CLIENT
+
+
+def decode_avatar_image(body):
+    if 'avatar_image_base64' not in body:
+        return None, None, False
+    encoded = body.get('avatar_image_base64')
+    mime = body.get('avatar_image_mime')
+    if not isinstance(encoded, str):
+        raise ValidationError('avatar image must be base64 text')
+    max_encoded_length = ((MAX_AVATAR_IMAGE_BYTES + 2) // 3) * 4
+    if len(encoded) > max_encoded_length:
+        raise ValidationError('avatar image must not exceed 500K')
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except Exception as error:
+        raise ValidationError('avatar image must be valid base64') from error
+    return image, mime, True
 
 # 人格路径也支持配置（相对项目根解析），缺省回退到 chengcheng/persona.md
 _persona_rel = _CONFIG.get('persona_path', 'chengcheng/persona.md')
@@ -359,6 +412,7 @@ MEMORY_SYSTEM = """
 
 你可以自主决定何时使用长期记忆工具。只记对你和这个孩子的长期关系确实重要、未来仍有帮助的内容，不要把每句话都记下来。
 - 普通记忆适合稳定偏好、重要关系、重要经历、孩子的优势、以及孩子希望被怎样支持。
+- 涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆。
 - 回答涉及过去的事实而你不确定时，先主动检索记忆；不要假装记得。
 - 新信息修正旧信息时，先检索，再更新对应记忆。孩子明确说某条记忆不再适用时，可以归档。
 - 所有长期记忆都可能由父母查看。不要承诺秘密保存。
@@ -905,6 +959,12 @@ class H(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             return
+        if self.path.startswith('/api/speech/'):
+            self.send_response(204)
+            self.send_header('Allow', 'POST, OPTIONS')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin','*')
         self.send_header('Access-Control-Allow-Headers','Content-Type')
@@ -913,6 +973,10 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             n = int(self.headers.get('Content-Length', 0))
+            if self.path.startswith('/api/identity/') and n > _MAX_IDENTITY_REQUEST_BYTES:
+                return self._send_identity_json(413, {'error': 'avatar image must not exceed 500K'})
+            if self.path.startswith('/api/speech/') and n > _MAX_SPEECH_REQUEST_BYTES:
+                return self._send_speech_error(413, 'speech_text_too_long')
             if self.path == '/api/identity/logout' and n == 0:
                 body = {}
             else:
@@ -921,9 +985,13 @@ class H(BaseHTTPRequestHandler):
             payload = {"error": "invalid_json"}
             if self.path.startswith('/api/identity/'):
                 return self._send_identity_json(400, payload)
+            if self.path.startswith('/api/speech/'):
+                return self._send_speech_error(400, 'invalid_json')
             return self._send(400, json.dumps({"error": str(e)}))
         if self.path.startswith('/api/identity/'):
             self.handle_identity_post(body)
+        elif self.path == '/api/speech/synthesize':
+            self.handle_speech_synthesize(body)
         elif self.path == '/chat':
             self.handle_chat(body)
         elif self.path == '/quest/start':
@@ -960,6 +1028,21 @@ class H(BaseHTTPRequestHandler):
                 })
             if request_path == '/api/identity/profiles':
                 return self._send_identity_json(200, {'profiles': store.public_profiles()})
+            if request_path == '/api/identity/avatar':
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                avatar_image = store.get_public_avatar_image(child_id)
+                if avatar_image is None:
+                    return self._send_identity_json(404, {'error': 'not_found'})
+                image, mime = avatar_image
+                return self._send(
+                    200,
+                    image,
+                    mime,
+                    headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'},
+                    cors=False,
+                )
             if request_path == '/api/identity/me':
                 identity = self._current_identity()
                 if identity is None:
@@ -1015,13 +1098,32 @@ class H(BaseHTTPRequestHandler):
                 )
             if self.path == '/api/identity/children':
                 parent = self._require_parent()
+                avatar_image, avatar_image_mime, _ = decode_avatar_image(body)
                 child = store.create_child(
                     parent,
                     display_name=body.get('display_name', ''),
                     access_code=body.get('access_code', ''),
                     avatar=body.get('avatar', '🙂'),
+                    avatar_image=avatar_image,
+                    avatar_image_mime=avatar_image_mime,
                 )
                 return self._send_identity_json(201, {'child': child})
+            if self.path == '/api/identity/children/update':
+                parent = self._require_parent()
+                avatar_image, avatar_image_mime, image_provided = decode_avatar_image(body)
+                remove_image = body.get('remove_avatar_image') is True
+                if image_provided and remove_image:
+                    raise ValidationError('cannot upload and remove avatar image together')
+                child = store.update_child(
+                    parent,
+                    body.get('child_id', ''),
+                    display_name=body.get('display_name', ''),
+                    avatar=body.get('avatar', '🙂'),
+                    change_avatar_image=image_provided or remove_image,
+                    avatar_image=avatar_image,
+                    avatar_image_mime=avatar_image_mime,
+                )
+                return self._send_identity_json(200, {'child': child})
             if self.path == '/api/identity/child/login':
                 token = store.login_child(
                     body.get('child_id', ''), body.get('access_code', '')
@@ -1093,6 +1195,58 @@ class H(BaseHTTPRequestHandler):
                 limit=_HOT_CONTEXT_LIMIT,
             )
         self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+
+    def _send_speech_error(self, code, error):
+        self._send(
+            code,
+            json.dumps({'error': error}, ensure_ascii=False),
+            headers={'Cache-Control': 'no-store'},
+            cors=False,
+        )
+
+    def _require_child_for_speech(self):
+        identity = self._current_identity()
+        if identity is None:
+            raise AuthenticationError('authentication required')
+        if identity.role != 'child':
+            raise AuthorizationError('child authentication is required')
+        return identity
+
+    def _handle_speech_error(self, error):
+        if isinstance(error, AuthenticationError):
+            return self._send_speech_error(401, 'authentication_required')
+        if isinstance(error, AuthorizationError):
+            return self._send_speech_error(403, 'child_required')
+        if isinstance(error, SpeechNotConfiguredError):
+            return self._send_speech_error(503, 'speech_not_configured')
+        if isinstance(error, SpeechValidationError):
+            return self._send_speech_error(400, 'invalid_speech_text')
+        if isinstance(error, SpeechProviderError):
+            return self._send_speech_error(502, 'speech_service_unavailable')
+        raise error
+
+    def handle_speech_synthesize(self, body):
+        try:
+            self._require_child_for_speech()
+            if not isinstance(body, dict):
+                raise SpeechValidationError('body must be an object')
+            audio = get_speech_client().synthesize_mp3(body.get('text', ''))
+            return self._send(
+                200,
+                audio,
+                'audio/mpeg',
+                headers={
+                    'Cache-Control': 'no-store',
+                    'X-Content-Type-Options': 'nosniff',
+                },
+                cors=False,
+            )
+        except (
+            AuthenticationError,
+            AuthorizationError,
+            SpeechError,
+        ) as error:
+            return self._handle_speech_error(error)
 
     def handle_quest_start(self, body):
         sid = body.get('session', 'default')

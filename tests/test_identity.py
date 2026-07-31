@@ -1,3 +1,4 @@
+import base64
 import http.client
 import importlib
 import json
@@ -15,6 +16,8 @@ from chengcheng.identity import (
     AuthorizationError,
     IdentityStore,
     LockedError,
+    MAX_AVATAR_IMAGE_BYTES,
+    ValidationError,
 )
 
 
@@ -38,9 +41,9 @@ class IdentityStoreTests(unittest.TestCase):
         return token, self.store.authenticate(token)
 
     def test_migration_is_idempotent_and_database_is_private(self):
-        self.assertEqual(4, self.store.schema_version())
+        self.assertEqual(5, self.store.schema_version())
         second = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(4, second.schema_version())
+        self.assertEqual(5, second.schema_version())
         self.assertEqual(0o600, stat.S_IMODE(self.db_path.stat().st_mode))
 
         with self.store._connect() as conn:
@@ -53,7 +56,7 @@ class IdentityStoreTests(unittest.TestCase):
             self.assertTrue(
                 all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in sidecars)
             )
-        self.assertEqual([(1,), (2,), (3,), (4,)], versions)
+        self.assertEqual([(1,), (2,), (3,), (4,), (5,)], versions)
 
     def test_parent_setup_is_single_use_and_secrets_are_not_stored_raw(self):
         token, parent = self._parent()
@@ -81,10 +84,10 @@ class IdentityStoreTests(unittest.TestCase):
             conn.execute("DROP TABLE long_term_memories")
             conn.execute("DROP INDEX idx_hot_context_child_message")
             conn.execute("DROP TABLE hot_context_messages")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(4, migrated.schema_version())
+        self.assertEqual(5, migrated.schema_version())
         self.assertEqual(
             child["child_id"], migrated.list_children(parent.household_id)[0]["child_id"]
         )
@@ -101,10 +104,10 @@ class IdentityStoreTests(unittest.TestCase):
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4, 5)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(4, migrated.schema_version())
+        self.assertEqual(5, migrated.schema_version())
         self.assertEqual(
             [
                 {"role": "user", "content": "重启前问题"},
@@ -113,6 +116,25 @@ class IdentityStoreTests(unittest.TestCase):
             migrated.load_hot_context(child["child_id"]),
         )
         self.assertEqual([], migrated.recall_memories(child["child_id"]))
+
+    def test_version_four_database_adds_avatar_columns_without_losing_profiles(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="真实旧档案", access_code="654321", avatar="🍰"
+        )
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image_mime")
+            conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 5")
+
+        migrated = IdentityStore(self.db_path, scrypt_n=2**10)
+        self.assertEqual(5, migrated.schema_version())
+        profiles = migrated.list_children(parent.household_id)
+        self.assertEqual(child["child_id"], profiles[0]["child_id"])
+        self.assertEqual("🍰", profiles[0]["avatar"])
+        self.assertFalse(profiles[0]["has_avatar_image"])
+        child_token = migrated.login_child(child["child_id"], "654321")
+        self.assertEqual(child["child_id"], migrated.authenticate(child_token).child_id)
 
     def test_child_session_is_bound_to_one_server_side_profile(self):
         _, parent = self._parent()
@@ -149,6 +171,82 @@ class IdentityStoreTests(unittest.TestCase):
         self.assertTrue(reopened.authenticate(token).onboarding_acknowledged)
         with self.assertRaises(AuthorizationError):
             self.store.acknowledge_child_onboarding(parent)
+
+    def test_avatar_images_validate_size_type_and_follow_profile_updates(self):
+        _, parent = self._parent()
+        images = {
+            "image/jpeg": b"\xff\xd8\xff" + b"j" * 20,
+            "image/png": b"\x89PNG\r\n\x1a\n" + b"p" * 20,
+            "image/webp": b"RIFF" + b"\x14\x00\x00\x00" + b"WEBP" + b"w" * 20,
+            "image/gif": b"GIF89a" + b"g" * 20,
+        }
+        created = []
+        for index, (mime, image) in enumerate(images.items()):
+            child = self.store.create_child(
+                parent,
+                display_name=f"头像{index}",
+                access_code=f"12345{index}",
+                avatar="🙂",
+                avatar_image=image,
+                avatar_image_mime=mime,
+            )
+            self.assertTrue(child["has_avatar_image"])
+            self.assertEqual((image, mime), self.store.get_public_avatar_image(child["child_id"]))
+            created.append(child)
+
+        exact_limit = b"\xff\xd8\xff" + b"x" * (MAX_AVATAR_IMAGE_BYTES - 3)
+        exact = self.store.create_child(
+            parent,
+            display_name="刚好五百K",
+            access_code="999999",
+            avatar_image=exact_limit,
+            avatar_image_mime="image/jpeg",
+        )
+        self.assertEqual(MAX_AVATAR_IMAGE_BYTES, len(self.store.get_public_avatar_image(exact["child_id"])[0]))
+        with self.assertRaisesRegex(ValidationError, "500K"):
+            self.store.create_child(
+                parent,
+                display_name="超过限制",
+                access_code="888888",
+                avatar_image=exact_limit + b"x",
+                avatar_image_mime="image/jpeg",
+            )
+        with self.assertRaisesRegex(ValidationError, "does not match"):
+            self.store.create_child(
+                parent,
+                display_name="伪造格式",
+                access_code="777777",
+                avatar_image=images["image/gif"],
+                avatar_image_mime="image/png",
+            )
+
+        first = created[0]
+        preserved = self.store.update_child(
+            parent,
+            first["child_id"],
+            display_name="改过名字",
+            avatar="🌻",
+        )
+        self.assertTrue(preserved["has_avatar_image"])
+        replaced = self.store.update_child(
+            parent,
+            first["child_id"],
+            display_name="改过名字",
+            avatar="🌻",
+            change_avatar_image=True,
+            avatar_image=images["image/png"],
+            avatar_image_mime="image/png",
+        )
+        self.assertTrue(replaced["has_avatar_image"])
+        removed = self.store.update_child(
+            parent,
+            first["child_id"],
+            display_name="改过名字",
+            avatar="🌻",
+            change_avatar_image=True,
+        )
+        self.assertFalse(removed["has_avatar_image"])
+        self.assertIsNone(self.store.get_public_avatar_image(first["child_id"]))
 
     def test_failed_child_logins_trigger_lockout(self):
         _, parent = self._parent()
@@ -304,7 +402,7 @@ class IdentityHttpTests(unittest.TestCase):
             os.environ["CHENGCHENG_CONFIG_PATH"] = cls.previous_config
         cls.tempdir.cleanup()
 
-    def request(self, method, path, payload=None, cookie=None, raw_body=None):
+    def request(self, method, path, payload=None, cookie=None, raw_body=None, decode_json=True):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
         headers = {}
         body = raw_body
@@ -316,7 +414,9 @@ class IdentityHttpTests(unittest.TestCase):
         conn.request(method, path, body=body, headers=headers)
         response = conn.getresponse()
         raw_response = response.read()
-        response_body = json.loads(raw_response.decode()) if raw_response else None
+        response_body = (
+            json.loads(raw_response.decode()) if raw_response and decode_json else raw_response or None
+        )
         result = response.status, response_body, dict(response.getheaders())
         conn.close()
         return result
@@ -334,14 +434,33 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertNotIn("Max-Age", headers["Set-Cookie"])
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+        png_image = b"\x89PNG\r\n\x1a\n" + b"avatar-image"
         status, payload, _ = self.request(
             "POST",
             "/api/identity/children",
-            {"display_name": "姐姐", "access_code": "111111", "avatar": "🌻"},
+            {
+                "display_name": "姐姐",
+                "access_code": "111111",
+                "avatar": "🌻",
+                "avatar_image_base64": base64.b64encode(png_image).decode(),
+                "avatar_image_mime": "image/png",
+            },
             parent_cookie,
         )
         self.assertEqual(201, status)
         first = payload["child"]
+        self.assertTrue(first["has_avatar_image"])
+        status, avatar_body, avatar_headers = self.request(
+            "GET",
+            f"/api/identity/avatar?child_id={first['child_id']}",
+            decode_json=False,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(png_image, avatar_body)
+        self.assertEqual("image/png", avatar_headers["Content-Type"])
+        self.assertEqual("nosniff", avatar_headers["X-Content-Type-Options"])
+        self.assertEqual("no-store", avatar_headers["Cache-Control"])
+        self.assertNotIn("Access-Control-Allow-Origin", avatar_headers)
         status, payload, _ = self.request(
             "POST",
             "/api/identity/children",
@@ -350,6 +469,49 @@ class IdentityHttpTests(unittest.TestCase):
         )
         self.assertEqual(201, status)
         second = payload["child"]
+        self.assertFalse(second["has_avatar_image"])
+        status, payload, _ = self.request(
+            "GET", f"/api/identity/avatar?child_id={second['child_id']}"
+        )
+        self.assertEqual(404, status)
+        self.assertEqual("not_found", payload["error"])
+
+        gif_image = b"GIF89a" + b"updated-avatar"
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/children/update",
+            {
+                "child_id": first["child_id"],
+                "display_name": "姐姐",
+                "avatar": "🌻",
+                "avatar_image_base64": base64.b64encode(gif_image).decode(),
+                "avatar_image_mime": "image/gif",
+            },
+            parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertTrue(payload["child"]["has_avatar_image"])
+        status, avatar_body, avatar_headers = self.request(
+            "GET", f"/api/identity/avatar?child_id={first['child_id']}", decode_json=False
+        )
+        self.assertEqual(gif_image, avatar_body)
+        self.assertEqual("image/gif", avatar_headers["Content-Type"])
+
+        oversized = b"\xff\xd8\xff" + b"x" * (MAX_AVATAR_IMAGE_BYTES - 2)
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/children/update",
+            {
+                "child_id": first["child_id"],
+                "display_name": "姐姐",
+                "avatar": "🌻",
+                "avatar_image_base64": base64.b64encode(oversized).decode(),
+                "avatar_image_mime": "image/jpeg",
+            },
+            parent_cookie,
+        )
+        self.assertEqual(400, status)
+        self.assertIn("500K", payload["error"])
 
         status, payload, headers = self.request(
             "POST",
@@ -367,6 +529,46 @@ class IdentityHttpTests(unittest.TestCase):
         )
         self.assertEqual(200, status)
         second_cookie = second_headers["Set-Cookie"].split(";", 1)[0]
+
+        class FakeSpeechClient:
+            def __init__(self):
+                self.text = None
+
+            def synthesize_mp3(self, text):
+                self.text = text
+                return b"ID3voice"
+
+        fake_speech = FakeSpeechClient()
+        self.server_module._SPEECH_CLIENT = fake_speech
+        try:
+            status, payload, _ = self.request(
+                "POST", "/api/speech/synthesize", {"text": "你好"}
+            )
+            self.assertEqual(401, status)
+            self.assertEqual("authentication_required", payload["error"])
+
+            status, payload, _ = self.request(
+                "POST", "/api/speech/synthesize", {"text": "你好"},
+                parent_cookie,
+            )
+            self.assertEqual(403, status)
+            self.assertEqual("child_required", payload["error"])
+
+            status, audio, speech_headers = self.request(
+                "POST",
+                "/api/speech/synthesize",
+                {"text": "我们一起找吧"},
+                child_cookie,
+                decode_json=False,
+            )
+            self.assertEqual(200, status)
+            self.assertEqual(b"ID3voice", audio)
+            self.assertEqual("我们一起找吧", fake_speech.text)
+            self.assertEqual("audio/mpeg", speech_headers["Content-Type"])
+            self.assertEqual("nosniff", speech_headers["X-Content-Type-Options"])
+            self.assertNotIn("Access-Control-Allow-Origin", speech_headers)
+        finally:
+            self.server_module._SPEECH_CLIENT = None
 
         captured_histories = []
         original_memory_chat = self.server_module.chat_with_memory
@@ -514,6 +716,10 @@ class IdentityHttpTests(unittest.TestCase):
             self.server_module.requests.post = original_post
         self.assertEqual("我记得咪咪。", tool_reply)
         self.assertEqual("auto", request_payloads[0]["tool_choice"])
+        self.assertIn(
+            "涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆",
+            request_payloads[0]["messages"][0]["content"],
+        )
         self.assertEqual("tool", request_payloads[1]["messages"][-1]["role"])
         self.assertIn("咪咪", request_payloads[1]["messages"][-1]["content"])
 
@@ -557,6 +763,19 @@ class IdentityHttpTests(unittest.TestCase):
 
         status, payload, _ = self.request(
             "POST",
+            "/api/identity/children/update",
+            {
+                "child_id": first["child_id"],
+                "display_name": "儿童越权修改",
+                "avatar": "🙂",
+            },
+            child_cookie,
+        )
+        self.assertEqual(403, status)
+        self.assertEqual("forbidden", payload["error"])
+
+        status, payload, _ = self.request(
+            "POST",
             "/api/identity/children",
             {
                 "child_id": second["child_id"],
@@ -578,8 +797,19 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual(204, status)
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+        status, _, headers = self.request("OPTIONS", "/api/speech/synthesize")
+        self.assertEqual(204, status)
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
         status, payload, headers = self.request(
             "POST", "/api/identity/parent/login", raw_body=b"{"
+        )
+        self.assertEqual(400, status)
+        self.assertEqual("invalid_json", payload["error"])
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+        status, payload, headers = self.request(
+            "POST", "/api/speech/synthesize", raw_body=b"{"
         )
         self.assertEqual(400, status)
         self.assertEqual("invalid_json", payload["error"])
