@@ -203,9 +203,19 @@ function setInputVisible(v){
 }
 
 function textHtml(value){
+  // 先转义 HTML 防注入，再把 markdown 转成 HTML 标签。
+  // 顺序关键：必须转义在前，避免模型输出的原始 HTML/脚本被注入。
   const holder=document.createElement('div');
   holder.textContent=String(value || '');
-  return holder.innerHTML.replace(/\n/g, '<br>');
+  let html = holder.innerHTML;
+  // markdown 标题: ## 文本 / ### 文本 → <strong>（对话气泡内不强设大标题，统一为加粗）
+  html = html.replace(/^#{1,6}\s*(.+)$/gm, '<strong>$1</strong>');
+  // markdown 加粗: **文本** → <strong>
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  // markdown 斜体: *文本* → <em>（避免吞掉加粗已处理的部分；要求内容不含*）
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*(?![*])/g, '$1<em>$2</em>');
+  // 换行
+  return html.replace(/\n/g, '<br>');
 }
 
 async function postJson(path, payload){
