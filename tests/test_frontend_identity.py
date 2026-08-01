@@ -121,10 +121,13 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("object-fit:cover", self.html)
         self.assertIn("[hidden] { display:none !important; }", self.html)
 
-    def test_voice_is_hold_to_talk_with_text_fallback_and_auto_playback(self):
+    def test_voice_is_click_to_talk_with_text_fallback_and_auto_playback(self):
         for contract in (
             'id="micButton"',
-            "按住话筒说话，松开就发送",
+            "点一下话筒开始说话",
+            "正在听你说，再点一下就发送",
+            "micButton.addEventListener('click'",
+            "if(voiceRecognition) stopVoiceRecording(true)",
             "window.SpeechRecognition||window.webkitSpeechRecognition",
             "recognition.lang='zh-CN'",
             "recognition.interimResults=true",
@@ -135,6 +138,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "也可以打字告诉橙橙",
         ):
             self.assertIn(contract, self.html)
+        self.assertNotIn("micButton.addEventListener('pointerdown'", self.html)
 
     def test_voice_recording_is_memory_only_and_handles_permission_and_silence(self):
         self.assertNotIn("getUserMedia", self.html)
@@ -148,6 +152,8 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "function normalizeRecognitionText",
             "window.SpeechRecognitionPhrase",
             "new RecognitionPhrase('橙橙',10)",
+            "code==='phrases-not-supported'&&phraseBiasApplied",
+            "beginVoiceRecording(null,false)",
             "常常|程程|成成|晨晨|承承|诚诚|橙城",
             "normalizeRecognitionText(`${voiceTranscript}${voiceInterimTranscript}`)",
         ):

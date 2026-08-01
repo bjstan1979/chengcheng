@@ -344,6 +344,70 @@ class IdentityStoreTests(unittest.TestCase):
         self.assertEqual([], self.store.recall_memories(first["child_id"], query="猫"))
         self.assertEqual(2, len(self.store.list_memories_for_parent(parent, first["child_id"])))
 
+    def test_important_memory_update_replaces_old_fact_without_creating_conflicts(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="小朋友", access_code="111111"
+        )
+        other = self.store.create_child(
+            parent, display_name="另一个孩子", access_code="222222"
+        )
+        original = self.store.remember_important(
+            child["child_id"], category="relationship", summary="同桌叫小明"
+        )
+
+        updated = self.store.update_important_memory(
+            child["child_id"],
+            original["memory_id"],
+            category="relationship",
+            summary="同桌叫小林",
+        )
+
+        self.assertEqual(original["memory_id"], updated["memory_id"])
+        self.assertEqual(original["created_at"], updated["created_at"])
+        self.assertEqual("同桌叫小林", updated["summary"])
+        self.assertEqual([], self.store.recall_memories(child["child_id"], query="小明"))
+        self.assertEqual(
+            [updated], self.store.recall_memories(child["child_id"], query="小林")
+        )
+        self.assertEqual(1, len(self.store.recall_memories(child["child_id"])))
+
+        with self.assertRaises(AuthorizationError):
+            self.store.update_important_memory(
+                other["child_id"],
+                original["memory_id"],
+                category="relationship",
+                summary="不应允许跨孩子修改",
+            )
+
+        safety = self.store.remember_safety_support(
+            child["child_id"],
+            risk_category="bullying",
+            support_strategy="empathize_and_encourage_trusted_adult",
+        )
+        with self.assertRaises(AuthorizationError):
+            self.store.update_important_memory(
+                child["child_id"],
+                safety["memory_id"],
+                category="important_event",
+                summary="不应允许把安全记忆改成普通记忆",
+            )
+
+        duplicate = self.store.remember_important(
+            child["child_id"], category="preference", summary="喜欢画画"
+        )
+        with self.assertRaises(ValidationError):
+            self.store.update_important_memory(
+                child["child_id"],
+                original["memory_id"],
+                category="preference",
+                summary="喜欢画画",
+            )
+        self.assertEqual(
+            duplicate["memory_id"],
+            self.store.recall_memories(child["child_id"], query="画画")[0]["memory_id"],
+        )
+
 
 class IdentityHttpTests(unittest.TestCase):
     @classmethod
@@ -720,6 +784,17 @@ class IdentityHttpTests(unittest.TestCase):
             "涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆",
             request_payloads[0]["messages"][0]["content"],
         )
+        self.assertIn(
+            "不能把纠正后的事实另存成第二条记忆",
+            request_payloads[0]["messages"][0]["content"],
+        )
+        update_tool = next(
+            tool["function"]
+            for tool in request_payloads[0]["tools"]
+            if tool["function"]["name"] == "update_important_memory"
+        )
+        self.assertIn("摘要只写当前有效事实", update_tool["description"])
+        self.assertIn("memory_id必须来自本轮检索结果", update_tool["description"])
         self.assertEqual("tool", request_payloads[1]["messages"][-1]["role"])
         self.assertIn("咪咪", request_payloads[1]["messages"][-1]["content"])
 
