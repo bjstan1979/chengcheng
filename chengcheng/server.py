@@ -166,9 +166,34 @@ SYSTEM = PERSONA + DANGER
 import os, datetime
 QUEST_LOG = str(_HERE.parent / _CONFIG.get('quest_log', 'chengcheng/quest_generation_log.jsonl'))
 
+# 四大素质类别（6-12岁 AI 启蒙）
+QUEST_CATEGORIES = {
+    "data": {
+        "label": "数据思维",
+        "icon": "💡",
+        "desc": "AI靠我喂的信息工作，数据好不好靠我判断",
+    },
+    "questioning": {
+        "label": "提问与批判思维",
+        "icon": "🔎",
+        "desc": "我怎么问决定了AI能帮我多少；AI说的不一定对，我得自己验",
+    },
+    "ethics": {
+        "label": "伦理判断",
+        "icon": "⚖️",
+        "desc": "AI能做不代表该做，技术与道德之间要靠人来判断",
+    },
+    "collab": {
+        "label": "协作分工与创造",
+        "icon": "🤝",
+        "desc": "什么事交给我、什么事交给AI；AI拼见过的，我能想没见过的",
+    },
+}
+
 # 任务主题库：只有主题 + 背景 + 教育目标（没有具体剧本，由橙橙自己编排）
 QUEST_THEMES = {
     "neliao": {
+        "category": "data",
         "theme": "积水侦探",
         "background": "最近小区下暴雨就积水，给大家造成麻烦。孩子要和橙橙一起预测哪里最容易积水，好让物业提前预防。",
         "goal": "让孩子体会：AI靠数据做预测，给的数据越对越全结果越准；判断给AI什么数据、以及AI的结果靠不靠谱，要靠人。",
@@ -198,6 +223,7 @@ QUEST_THEMES = {
         }
     },
     "guoyuan": {
+        "category": "data",
         "theme": "奶奶的果园防虫",
         "background": "奶奶的果园里果树生虫、果子被啃，减产了。孩子要和橙橙一起想办法，用AI帮忙识别害虫、给奶奶出防治的主意。",
         "goal": "让孩子体会：AI靠数据识别，数据不全或有误导就会认错；不能只看表面，要综合判断。",
@@ -227,6 +253,7 @@ QUEST_THEMES = {
         }
     },
     "shiwu": {
+        "category": "collab",
         "theme": "校园失物招领设计",
         "background": "学校里同学经常丢东西（橡皮、水杯、跳绳），堆在讲台上没人认领。孩子要和橙橙一起设计一个更好的失物招领办法，让丢失的东西能更快回到主人手里。",
         "goal": "让孩子体会：AI能帮忙整理信息、出方案，但怎么设计得让人愿意用、考虑大家的方便，要靠人来做决定。",
@@ -256,6 +283,7 @@ QUEST_THEMES = {
         }
     },
     "mao": {
+        "category": "collab",
         "theme": "帮流浪猫找领养",
         "background": "小区里有几只流浪猫，很亲人但没有家。孩子要和橙橙一起帮它们找领养：整理每只猫的信息、写出能打动人的领养介绍，让更多人愿意给它们一个家。",
         "goal": "让孩子体会：AI能快速整理信息、写介绍，但'怎么写得打动人、有温度'，人的感觉和善意最重要。",
@@ -283,6 +311,126 @@ QUEST_THEMES = {
                 "retry": "这次重新看看哪些信息最能让别人真正了解并喜欢上猫咪！"
             }
         }
+    },
+    "yao": {
+        "category": "questioning",
+        "theme": "帮爷爷查药",
+        "background": "爷爷有一种药忘了吃法和注意事项，孩子要和橙橙一起帮爷爷查清楚。怎么问橙橙，决定了橙橙能给多少有用的信息。",
+        "goal": "让孩子体会：我怎么问决定了AI能帮我多少——问得模糊AI给的也是废话，问得具体AI才真正有用。",
+        "report": {
+            "title": "帮爷爷查药 · 探险报告",
+            "problem": "爷爷忘了药的吃法和注意事项。我和橙橙一起想办法查清楚，帮爷爷安全用药。",
+            "star": {"icon": "🔎", "name": "提问思维"},
+            "core_thinking": "怎么问，决定了AI能帮你多少",
+            "success_result": "爷爷清楚知道了药怎么吃、要注意什么",
+        },
+        "outcome": {
+            "actor": "爷爷和药店药师",
+            "success": "孩子问得具体，橙橙给了清楚的用药信息，爷爷明白了怎么吃、要注意什么，药师也确认没问题。",
+            "failure": "孩子问得太模糊，橙橙给的信息笼统或跑偏，爷爷还是不知道该怎么吃，药师帮忙纠正了遗漏。",
+            "keywords": ["爷爷", "药", "吃法", "剂量", "饭前饭后", "注意事项", "药师", "副作用"],
+            "truth_reveal_hint": "通过爷爷是否真正清楚用药信息来揭示提问质量，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把查到的信息告诉爷爷，也让药店药师帮忙确认一下。",
+                "solved_choice": "🎉 爷爷清楚知道了！",
+                "unsolved_choice": "😟 爷爷还是不太明白……",
+                "success": "🎉 我们真的帮到爷爷了！因为问得具体，橙橙给了清楚的用药信息，爷爷明白怎么吃了。",
+                "guided": "再仔细看看，爷爷还是不太清楚药怎么吃，刚才查的信息其实还不够。",
+                "self_discovered": "你判断得对！爷爷还是不太明白，刚才查的信息确实还不够。",
+                "false_negative": "其实爷爷已经清楚了，刚才的信息够用了。要不要再看看爷爷的反应？",
+                "retry": "这次重新想想怎么问才能让橙橙给出更有用的信息！"
+            }
+        }
+    },
+    "piyao": {
+        "category": "questioning",
+        "theme": "辟谣小侦探",
+        "background": "班级群里传开了一个'震惊消息'，说是某种常见零食有毒。孩子要和橙橙一起查证这个消息是真是假。",
+        "goal": "让孩子体会：AI会一本正经地说错，不能直接信，要交叉验证、看信息来源。",
+        "report": {
+            "title": "辟谣小侦探 · 探险报告",
+            "problem": "班级群里传了一个'震惊消息'说某种零食有毒。我和橙橙一起查证真假，不让谣言吓到同学。",
+            "star": {"icon": "🔎", "name": "批判思维"},
+            "core_thinking": "AI说的不一定对，我得自己验",
+            "success_result": "查清了真相，谣言被识破，同学不再恐慌",
+        },
+        "outcome": {
+            "actor": "同学和科学老师",
+            "success": "孩子给了可靠的验证信息，橙橙据此给出了准确判断，谣言被识破，同学不再恐慌。",
+            "failure": "孩子给的验证信息不可靠或太片面，橙橙据此自信地给出了错误判断，老师帮忙纠正了。",
+            "keywords": ["谣言", "消息", "同学", "老师", "验证", "来源", "官方", "检测", "真相"],
+            "truth_reveal_hint": "通过老师或权威渠道的最终结论来揭示验证质量，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把查证的结果发到班级群，让同学和科学老师也看看。",
+                "solved_choice": "🎉 谣言被识破了！",
+                "unsolved_choice": "😟 同学还在恐慌……",
+                "success": "🎉 我们真的帮到同学了！查证信息可靠，谣言被识破，大家不再恐慌了。",
+                "guided": "再仔细看看，同学还在信这个消息，刚才的查证其实没有说服力。",
+                "self_discovered": "你判断得对！同学还在信，刚才的查证确实没有说服力。",
+                "false_negative": "其实同学已经开始不信了，真相正在传开。要不要再看看群里大家的态度？",
+                "retry": "这次重新想想哪些信息才能真正验证这个消息的真假！"
+            }
+        }
+    },
+    "zuowen": {
+        "category": "ethics",
+        "theme": "同学的作文",
+        "background": "同学小明不想写作文，想让橙橙直接帮他写一篇交作业。他来问孩子该不该这么做。",
+        "goal": "让孩子体会：AI能做不代表该做——能替你写，但写了就不是你的，学习和成长没法代劳。",
+        "report": {
+            "title": "同学的作文 · 探险报告",
+            "problem": "同学小明想让橙橙替他写作文交作业。我和橙橙一起想清楚：AI能做，但该不该做？",
+            "star": {"icon": "⚖️", "name": "伦理判断"},
+            "core_thinking": "AI能做不代表该做",
+            "success_result": "孩子想清楚了边界，帮小明找到了正确的用法",
+        },
+        "outcome": {
+            "actor": "小明和语文老师",
+            "success": "孩子给了有道理的建议，小明理解了为什么不能让AI替写，找到了AI辅助学习的正确方式。",
+            "failure": "孩子的建议没有讲清道理，小明还是觉得'能写为什么不写'，或者被老师发现后不服气。",
+            "keywords": ["小明", "作文", "作业", "老师", "自己写", "帮忙", "替代", "学习", "想法"],
+            "truth_reveal_hint": "通过小明的反应和老师的态度来揭示建议是否有道理，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把你的想法告诉小明，看看他怎么想。",
+                "solved_choice": "🎉 小明想通了！",
+                "unsolved_choice": "😟 小明还是不服气……",
+                "success": "🎉 我们真的帮到小明了！因为讲清了道理，小明理解了为什么不能让AI替写，也找到了正确的用法。",
+                "guided": "再仔细看看，小明还是觉得'能写为什么不写'，刚才的道理没有说服他。",
+                "self_discovered": "你判断得对！小明还没想通，刚才的道理确实没说到他心里。",
+                "false_negative": "其实小明已经开始理解了，只是嘴上还没承认。要不要再看看他的反应？",
+                "retry": "这次重新想想怎么讲才能让小明真正理解AI该怎么用！"
+            }
+        }
+    },
+    "toupiao": {
+        "category": "ethics",
+        "theme": "班级投票风波",
+        "background": "班里要投票选秋游方案，有人提议用橙橙分析同学们的社交媒体发言，预测谁会投什么票，好提前拉票。",
+        "goal": "让孩子体会：AI能分析人，但用AI监视同学、操纵投票对不对——能力边界不等于道德边界。",
+        "report": {
+            "title": "班级投票风波 · 探险报告",
+            "problem": "有人想用橙橙分析同学发言来操纵投票。我和橙橙一起想清楚：AI能做，但该不该做？",
+            "star": {"icon": "⚖️", "name": "伦理判断"},
+            "core_thinking": "能力边界不等于道德边界",
+            "success_result": "孩子想清了边界，帮班级找到了公平的方式",
+        },
+        "outcome": {
+            "actor": "同学和班主任",
+            "success": "孩子给了有道理的建议，大家理解了为什么不能用AI分析同学，投票回到了公平的方式。",
+            "failure": "孩子的建议没讲清道理，同学还是觉得'能分析为什么不用'，班主任不得不介入纠正。",
+            "keywords": ["投票", "秋游", "同学", "分析", "隐私", "公平", "班主任", "发言", "拉票"],
+            "truth_reveal_hint": "通过同学和班主任的反应来揭示建议是否有道理，不指出哪张数据卡是答案。",
+            "ui": {
+                "apply_intro": "好！那我们把你的想法在班会上说出来，让同学和班主任一起听听。",
+                "solved_choice": "🎉 大家觉得有道理！",
+                "unsolved_choice": "😟 同学还是不服气……",
+                "success": "🎉 我们真的帮到班级了！因为讲清了道理，大家理解了为什么不能用AI分析同学，投票回到了公平。",
+                "guided": "再仔细看看，同学还是觉得'能分析为什么不用'，刚才的道理没有说服大家。",
+                "self_discovered": "你判断得对！同学还没想通，刚才的道理确实没说到大家心里。",
+                "false_negative": "其实大家已经开始改变了，只是还没说出口。要不要再看看班里的气氛？",
+                "retry": "这次重新想想怎么讲才能让大家真正理解AI的道德边界！"
+            }
+        }
     }
 }
 
@@ -290,6 +438,31 @@ OUTCOME_UI_FIELDS = (
     "apply_intro", "solved_choice", "unsolved_choice", "success",
     "guided", "self_discovered", "false_negative", "retry",
 )
+
+
+def quest_catalog():
+    """返回四大分类及每个分类下的任务列表（不含答案元数据）。"""
+    catalog = []
+    for cat_id, cat in QUEST_CATEGORIES.items():
+        themes = []
+        for tid, t in QUEST_THEMES.items():
+            if t.get("category") != cat_id:
+                continue
+            themes.append({
+                "id": tid,
+                "theme": t["theme"],
+                "icon": t["report"]["star"]["icon"],
+                "background": t["background"],
+                "goal": t["goal"],
+            })
+        catalog.append({
+            "id": cat_id,
+            "label": cat["label"],
+            "icon": cat["icon"],
+            "desc": cat["desc"],
+            "themes": themes,
+        })
+    return catalog
 
 REFLECTIONS = {
     "incomplete": {
@@ -949,6 +1122,9 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/api/identity/'):
             self.handle_identity_get()
+        elif self.path == '/quest/catalog':
+            self._send(200, json.dumps(
+                {"categories": quest_catalog()}, ensure_ascii=False))
         elif self.path in ('/', '/index.html'):
             self._send(200, HTML, 'text/html; charset=utf-8')
         elif self.path == '/tokens.css':

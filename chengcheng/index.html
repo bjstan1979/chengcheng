@@ -346,6 +346,7 @@ const QUEST_CATALOG = [
   {id:'shiwu', icon:'🎒', name:'校园失物招领'},
   {id:'mao', icon:'🐈', name:'帮流浪猫找领养'},
 ];
+let questCatalog = null;
 const DEFAULT_OUTCOME_UI = Object.freeze({
   apply_intro:'好！那我们把这份结果交给现实世界试一试，看看会发生什么。',
   solved_choice:'🎉 真的解决问题了！',
@@ -1201,19 +1202,54 @@ async function userSay(text){
 }
 
 /* ============ 动态冒险任务播放器 ============ */
-function startQuest(){
+async function startQuest(){
   stopVoiceRecording(false);
   stopReplyAudio();
   resetQuestState();
   inQuest = true;
   document.body.classList.add('quest-mode');
   setInputVisible(false);
-  sayQuest('今天想和我一起解决哪个真实世界的问题？', {keep:true, choices:
-    QUEST_CATALOG.map((quest, index)=>({
-      text:`${quest.icon} ${quest.name}`,
-      primary:index===0,
-      fn:()=>designQuest(quest),
+  if(!questCatalog){
+    sayQuest('好！让我看看今天有哪些冒险……', {keep:true});
+    try{
+      const r = await fetch('/quest/catalog');
+      const d = await r.json();
+      questCatalog = d.categories || [];
+    }catch(e){ questCatalog = []; }
+  }
+  if(!questCatalog || questCatalog.length===0){
+    say('冒险地图暂时打不开，稍后再试试～', {keep:true, choices:[
+      {text:'🏠 回到主页', fn:home},
+    ]});
+    return;
+  }
+  sayQuest('今天想和我一起练什么本领？', {keep:true, choices:
+    questCatalog.map((cat, i)=>({
+      text:`${cat.icon} ${cat.label}`,
+      primary:i===0,
+      fn:()=>showCategoryQuests(cat),
     })).concat([{text:'🏠 先回主页', fn:home}])
+  });
+}
+
+function showCategoryQuests(cat){
+  const themes = cat.themes || [];
+  if(themes.length===0){
+    sayQuest(`「${cat.label}」的冒险还在准备中，先玩玩别的吧！`, {keep:true, choices:[
+      {text:'⬅️ 回去选别的', primary:true, fn:startQuest},
+      {text:'🏠 回到主页', fn:home},
+    ]});
+    return;
+  }
+  sayQuest(`<b>${cat.icon} ${cat.label}</b><br><small>${cat.desc}</small><br><br>选一个任务，我们一起出发！`, {keep:true, choices:
+    themes.map((t, i)=>({
+      text:`${t.icon} ${t.theme}`,
+      primary:i===0,
+      fn:()=>designQuest({id:t.id, name:t.theme}),
+    })).concat([
+      {text:'⬅️ 回去选别的', fn:startQuest},
+      {text:'🏠 回到主页', fn:home},
+    ])
   });
 }
 
