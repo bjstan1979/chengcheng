@@ -494,26 +494,17 @@ def public_outcome_ui(theme):
 
 # 交互框架说明（给橙橙的积木说明书）
 FRAMEWORK_DESC = """
-你（橙橙）要带孩子玩一个"解决真实世界问题"的冒险。你可以用以下积木自由编排冒险流程：
+你（橙橙）要带孩子玩一个"解决真实世界问题"的冒险。当前界面只支持以下两种积木：
 
 ## 积木种类
 
 1. narrate — 讲述情境，推进故事。用 narrate 开头介绍任务。
-2. cards — 给一组数据卡片（关键线索+干扰线索），孩子挑选喂给你，你忠实处理，孩子判断结果。
-3. inquiry — 让孩子自己提问，你根据问题质量回答。适合练"怎么问才问得好"。
-4. choice — 给一个情境和选项，孩子的选择可以跳到不同后续步骤。
-5. debate — 你持一个立场，孩子来反驳。你根据论据决定是否调整。
-6. sort — 给一组东西让孩子分类，你按孩子的分类执行，看分类标准对不对。
-7. create — 你先做一个版本，孩子再创造一个，对比中体会"AI组合，人创造"。
-
+2. cards — 给一组数据卡片（关键线索+干扰线索），孩子可以先对卡片内容提问3次，再挑选喂给你，你忠实处理，孩子判断结果。
 ## 组合规则
 
-- 以 narrate 开头（开场白）
-- 至少 4 步（不含开场）
-- 至少一个"判断"积木（cards / inquiry / sort / debate）
-- 可以任意组合、任意顺序
-- 每个主题适合的积木不同，你来判断用哪些
-- choice 的 leads_to 可以跳到任意后续步骤，实现分支
+- 固定 4 步，顺序是 narrate、cards、narrate、narrate
+- 只能出现一个 cards 积木
+- cards 内部已包含提问、喂卡片、处理、判断、现实后果和反思的完整闭环
 
 ## 教育内核（你必须守住）
 
@@ -528,6 +519,39 @@ def log_quest_gen(record):
             f.write(json.dumps(record, ensure_ascii=False) + '\n')
     except Exception as e:
         print('日志写入失败', e)
+
+
+FALLBACK_QUEST_DESIGNS = {
+    "mao": {
+        "opening": "嘿，小区里的流浪猫还在等一个家。我们一起整理它们的故事，写一份真实又有温度的领养介绍吧！",
+        "steps": [
+            {
+                "type": "narrate",
+                "text": "我们先来认识猫咪。桌上有几张信息卡，有些能帮领养人真正了解它，有些却帮不上忙。",
+            },
+            {
+                "type": "cards",
+                "prompt": "先看看这些猫咪信息，有疑问就问我，再把你认为对领养有用的卡片喂给我。",
+                "cards": [
+                    {"text": "小橘已绝育、驱虫，会使用猫砂盆", "icon": "💉", "is_key": True},
+                    {"text": "小橘很亲人，人蹲下时会主动蹭手", "icon": "🐱", "is_key": True},
+                    {"text": "领养后需要封窗，并接受定期回访", "icon": "🏠", "is_key": True},
+                    {"text": "小橘最喜欢晒下午四点的太阳", "icon": "☀️", "is_key": False},
+                    {"text": "小区门口的便利店正在打折", "icon": "🏪", "is_key": False},
+                    {"text": "昨天花坛边有一片很像爱心的叶子", "icon": "🍃", "is_key": False},
+                ],
+            },
+            {
+                "type": "narrate",
+                "text": "你没有把判断交给我，而是自己查看了信息和现实结果。这正是帮助猫咪时最重要的责任感。",
+            },
+            {
+                "type": "narrate",
+                "text": "我们一起让信息变得清楚，也让介绍有了温度。走吧，去看看这次冒险的报告！",
+            },
+        ],
+    },
+}
 
 # ============ 冒险任务库（结构化选项） ============
 # 每个 stage：guide(给大模型的导演提示) + options(给孩子的选项)
@@ -837,12 +861,22 @@ def public_quest_cards(cards):
     ]
 
 
+def _find_cards_in_session(session):
+    """Find the cards step in the current quest and return its cards list."""
+    steps = session.get("steps") or []
+    for step in steps:
+        if step.get("type") == "cards" and step.get("cards"):
+            return step["cards"]
+    # Fallback: old design format
+    return session.get("design", {}).get("cards", [])
+
+
 def assess_card_selection(session, card_ids):
     """Resolve submitted IDs against the current server-owned quest design."""
     if not isinstance(card_ids, list) or any(not isinstance(card_id, str) for card_id in card_ids):
         raise ValueError("card_ids must be a list of strings")
 
-    cards = session.get("design", {}).get("cards", [])
+    cards = _find_cards_in_session(session)
     cards_by_id = {card["card_id"]: card for card in cards}
     unique_ids = list(dict.fromkeys(card_ids))
     unknown_ids = [card_id for card_id in unique_ids if card_id not in cards_by_id]
@@ -1070,6 +1104,7 @@ def quest_opening(q):
 # ============ 积木DSL：校验与归一化 ============
 
 BLOCK_TYPES = ("narrate", "cards", "inquiry", "choice", "debate", "sort", "create")
+ACTIVE_QUEST_BLOCK_TYPES = ("narrate", "cards")
 
 
 def _clean_str(value, *, field, default=""):
@@ -1291,6 +1326,8 @@ def normalize_quest_steps(qid, design):
         btype = str(raw.get("type") or "").strip()
         if btype not in _BLOCK_NORMALIZERS:
             raise ValueError(f"step {idx}: unknown block type '{btype}'")
+        if btype not in ACTIVE_QUEST_BLOCK_TYPES:
+            raise ValueError(f"step {idx}: block type '{btype}' is not supported by the current UI")
         normalized = _BLOCK_NORMALIZERS[btype](raw, idx, qid)
         sid = normalized["step_id"]
         if sid in step_ids:
@@ -1482,6 +1519,8 @@ class H(BaseHTTPRequestHandler):
             self.handle_quest_choose(body)
         elif self.path == '/quest/feed':
             self.handle_quest_feed(body)
+        elif self.path == '/quest/cards-ask':
+            self.handle_quest_cards_ask(body)
         elif self.path == '/quest/apply':
             self.handle_quest_apply(body)
         elif self.path == '/quest/judge':
@@ -1814,7 +1853,7 @@ class H(BaseHTTPRequestHandler):
         sid = body.get('session', 'default')
         round_num = body.get('round', 1)   # 第几轮（1=初猜，2=修正后）
         session = SESSIONS.get(sid)
-        if not session or "design" not in session:
+        if not session or "steps" not in session:
             return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
         if "card_ids" not in body:
             return self._send(400, json.dumps({"error":"card_ids is required"}, ensure_ascii=False))
@@ -1858,12 +1897,42 @@ class H(BaseHTTPRequestHandler):
         self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
 
 
+    def handle_quest_cards_ask(self, body):
+        """孩子在喂数据前对卡片内容提问，橙橙给提示。"""
+        sid = body.get('session', 'default')
+        question = body.get('question', '')
+        session = SESSIONS.get(sid)
+        if not session or "steps" not in session:
+            return self._send(400, json.dumps({"error":"no active quest"}, ensure_ascii=False))
+        if not isinstance(question, str) or not question.strip():
+            return self._send(400, json.dumps({"error":"question is required"}, ensure_ascii=False))
+        question = question.strip()[:500]
+        theme = session["theme"]
+        cards = _find_cards_in_session(session)
+        cards_text = '、'.join(c["text"] for c in cards) if cards else '（无）'
+        ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n\n桌面上摆着这些卡片：{cards_text}"
+               f"\n\n孩子问你：「{question}」"
+               f"\n\n你是一个忠实的伙伴。孩子可以在喂给你之前问你关于卡片内容的问题。请根据问题给提示："
+               f"\n- 可以解释卡片上说的是什么意思、跟任务有没有关系。"
+               f"\n- 但不要直接告诉孩子'哪张是关键卡'或'哪张没用'。"
+               f"\n- 如果孩子问的是'哪张有用'，引导他自己想'什么信息对解决这个问题有帮助'。"
+               f"\n简短、自然、像伙伴一样。2-3句。")
+        try:
+            reply = llm(SYSTEM + ctx, [], max_tokens=200)
+        except Exception:
+            reply = "嗯……这个我也说不太准，你自己判断判断？"
+        self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+
+
     def handle_quest_apply(self, body):
         """孩子采纳结果后，根据服务端保存的数据质量生成现实后果。"""
         sid = body.get('session', 'default')
         prediction = body.get('prediction', '')   # 橙橙之前的预测
         session = SESSIONS.get(sid)
-        if not session or "design" not in session:
+        if not session or "steps" not in session:
             return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
         if "card_ids" not in body:
             return self._send(400, json.dumps({"error":"card_ids is required"}, ensure_ascii=False))
@@ -1991,21 +2060,17 @@ class H(BaseHTTPRequestHandler):
                f"\n这个冒险想让孩子体会到：{t['goal']}"
                + FRAMEWORK_DESC +
                f"\n\n现在，请你以橙橙的身份，用积木拼出这个冒险的完整流程。"
-               f"\n每步可以包含 step_id（可选，用于choice跳转）。"
-               f"\ncards积木的卡片数6-8张，关键卡占40%-60%且至少2张。"
-               f"\nsort积木的items至少3个，buckets至少2个。"
-               f"\nchoice积木的options每个可以带leads_to指向后续step_id（null表示继续下一步）。"
-               f"\n\n请严格用JSON返回（不要有多余文字）："
-               f"""{{"opening": "你以橙橙身份邀请孩子开始这个冒险说的话（2-3句，有伙伴感）", """
-               f""""steps": ["""
+               f"\n每步不需要 step_id。"
+               f"\ncards积木必须恰好6张卡，其中恰好3张is_key为true。"
+               f"\n每张卡的text最多35个中文字，整个JSON尽量简洁。"
+               f"\n\n⚠️ 你必须只返回一个JSON对象，不要返回任何其他文字、不要Markdown格式化、不要解释。"
+               f"\n直接以 {{ 开头，以 }} 结尾。"
+               f"\nJSON结构必须与下面完全一致（填入真实内容，不要增加其他积木）："
+               f"""\n{{"opening": "开场白2-3句", "steps": ["""
                f"""{{"type": "narrate", "text": "..."}}, """
                f"""{{"type": "cards", "prompt": "...", "cards": [{{"text": "...", "icon": "emoji", "is_key": true}}]}}, """
-               f"""{{"type": "inquiry", "prompt": "...", "context": "...", "max_turns": 3}}, """
-               f"""{{"type": "choice", "scenario": "...", "options": [{{"text": "...", "leads_to": null}}]}}, """
-               f"""{{"type": "debate", "stance": "...", "prompt": "...", "max_turns": 3, "concede_on": "..."}}, """
-               f"""{{"type": "sort", "prompt": "...", "items": [{{"text": "...", "correct_bucket": "yes"}}], "buckets": [{{"id": "yes", "label": "..."}}]}}, """
-               f"""{{"type": "create", "prompt": "...", "ai_example": "...", "context": "...", "placeholder": "..."}}"""
-               f"""]}}""")
+               f"""{{"type": "narrate", "text": "复盘"}}, """
+               f"""{{"type": "narrate", "text": "收尾"}}]}}\n""")
         design = None
         validation_error = ""
         for attempt in range(3):
@@ -2016,7 +2081,7 @@ class H(BaseHTTPRequestHandler):
                         f"\n\n你上一次生成的JSON没有通过格式校验，原因是：{validation_error}。"
                         "请重新生成完整JSON，并严格满足积木类型、字段要求和组合规则。"
                     )
-                raw = llm(SYSTEM + ctx + correction, [], max_tokens=1200)
+                raw = llm(SYSTEM + "\n\n你是一个只输出JSON的API，不输出任何其他文字。" + ctx + correction, [], max_tokens=4000)
                 import re as _re
                 m = _re.search(r'\{.*\}', raw, _re.DOTALL)
                 if not m:
@@ -2027,7 +2092,20 @@ class H(BaseHTTPRequestHandler):
                 validation_error = str(exc) or exc.__class__.__name__
                 design = None
         if design is None:
-            return self._send(500, json.dumps({"error":"design failed"}, ensure_ascii=False))
+            fallback = FALLBACK_QUEST_DESIGNS.get(qid)
+            if fallback is None:
+                log_quest_gen({
+                    "type": "design_failure", "quest": qid, "theme": t["theme"],
+                    "error": validation_error, "session": sid,
+                })
+                return self._send(500, json.dumps({
+                    "error":"这次冒险编排暂时失败，请再试一次"
+                }, ensure_ascii=False))
+            design = normalize_quest_steps(qid, fallback)
+            log_quest_gen({
+                "type": "design_fallback", "quest": qid, "theme": t["theme"],
+                "error": validation_error, "session": sid,
+            })
 
         steps = design["steps"]
         step_by_id = {s["step_id"]: s for s in steps}
@@ -2046,8 +2124,8 @@ class H(BaseHTTPRequestHandler):
         log_design = {
             "opening": design["opening"],
             "steps": [
-                {"type": s["type"], "step_id": s["step_id"]}
-                + ({"cards": [{"is_key": c["is_key"]} for c in s.get("cards", [])]} if s["type"] == "cards" else {})
+                {"type": s["type"], "step_id": s["step_id"],
+                 **({"cards": [{"is_key": c["is_key"]} for c in s.get("cards", [])]} if s["type"] == "cards" else {})}
                 for s in steps
             ],
         }

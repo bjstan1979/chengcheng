@@ -1316,11 +1316,6 @@ function renderQuestStep(step){
   const handlers = {
     narrate:renderNarrateStep,
     cards:renderCardsStep,
-    inquiry:renderInquiryStep,
-    choice:renderChoiceStep,
-    debate:renderDebateStep,
-    sort:renderSortStep,
-    create:renderCreateStep,
   };
   const fn = handlers[step.type];
   if(!fn){
@@ -1379,267 +1374,56 @@ function renderNarrateStep(step){
   }))});
 }
 
+let cardsAskTurns = 0;
+const CARDS_MAX_ASKS = 3;
+
 function renderCardsStep(step){
   questCards = (step.cards||[]).map(c=>({card_id:String(c.card_id||''), text:String(c.text||''), icon:String(c.icon||'📎')}));
   fedCards = [];
   feedRound = 1;
-  sayQuest(`${textHtml(step.prompt || '把这些线索喂给我吧！')}<br><br><b>点卡片听内容，再把有用的卡片拖到投喂区。👇</b>`, {keep:true});
+  cardsAskTurns = 0;
+  renderCardsAskPhase(step);
+}
+
+function renderCardsAskPhase(step){
+  sayQuest(`${textHtml(step.prompt || '把这些线索喂给我吧！')}<br><br><b>先看看这些卡片，有问题可以问我（还能问 ${CARDS_MAX_ASKS - cardsAskTurns} 次），或者直接拖卡片喂给我。👇</b>`, {keep:true});
   renderFeedArea();
-}
-
-let inquiryTurnCount = 0;
-function renderInquiryStep(step){
-  inquiryTurnCount = 0;
-  renderInquiryTurn(step);
-}
-
-function renderInquiryTurn(step){
-  const promptText = step.reply
-    ? `<b>${textHtml(step.reply)}</b><br><br>还能继续问我！ (${inquiryTurnCount}/${step.max_turns})`
-    : textHtml(step.prompt);
-  sayQuest(promptText, {keep:true});
-  choicesEl.innerHTML = '';
-  const wrap = document.createElement('div');
-  wrap.className = 'quest-input-area';
-  wrap.innerHTML = `<input type="text" placeholder="想问橙橙什么？" maxlength="500" /><button>提问</button>`;
-  choicesEl.appendChild(wrap);
-  const inp = wrap.querySelector('input');
-  const btn = wrap.querySelector('button');
-  const submit = async()=>{
+  // Add ask input below the feed area
+  const askWrap = document.createElement('div');
+  askWrap.className = 'quest-input-area';
+  askWrap.style.marginTop = 'var(--space-sm)';
+  askWrap.innerHTML = `<input type="text" placeholder="对卡片内容有疑问？问橙橙……" maxlength="500" /><button>问</button>`;
+  choicesEl.appendChild(askWrap);
+  const inp = askWrap.querySelector('input');
+  const btn = askWrap.querySelector('button');
+  const doAsk = async()=>{
     const q = inp.value.trim();
     if(!q) return;
-    inquiryTurnCount++;
     btn.disabled = true; inp.disabled = true;
-    choicesEl.innerHTML = '';
-    sayQuest('让我想想……', {keep:true});
-    await new Promise(r=>setTimeout(r,800));
-    if(inquiryTurnCount >= step.max_turns){
-      await advanceQuest({text:q});
-    } else {
-      try{
-        const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:q}});
-        if(data.done){ await finishAdventure(); return; }
-        if(data.step && data.step.type==='inquiry' && data.step.reply){
-          renderInquiryTurn(data.step);
-        } else if(data.step){
-          renderQuestStep(data.step);
-        }
-      }catch(e){
-        say('橙橙好像卡住了～', {keep:true, choices:[
-          {text:'🔄 再试', primary:true, fn:()=>renderInquiryTurn(step)},
-        ]});
-      }
-    }
-  };
-  btn.onclick = submit;
-  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
-  inp.focus();
-}
-
-function renderChoiceStep(step){
-  sayQuest(textHtml(step.scenario), {keep:true, choices:(step.options||[]).map((opt,i)=>({
-    text:textHtml(opt.text),
-    primary:i===0,
-    fn:()=>advanceQuest({choice:opt.text}),
-  }))});
-}
-
-let debateTurnCount = 0;
-function renderDebateStep(step){
-  debateTurnCount = 0;
-  renderDebateTurn(step);
-}
-
-function renderDebateTurn(step){
-  const stanceText = step.reply
-    ? `<b>${textHtml(step.reply)}</b><br><br>我还在坚持：${textHtml(step.stance)} (${debateTurnCount}/${step.max_turns})`
-    : `<b>我的立场是：${textHtml(step.stance)}</b><br><br>${textHtml(step.prompt)}`;
-  sayQuest(stanceText, {keep:true});
-  choicesEl.innerHTML = '';
-  const wrap = document.createElement('div');
-  wrap.className = 'quest-input-area';
-  wrap.innerHTML = `<input type="text" placeholder="来说服橙橙……" maxlength="500" /><button>反驳</button>`;
-  choicesEl.appendChild(wrap);
-  const inp = wrap.querySelector('input');
-  const btn = wrap.querySelector('button');
-  const submit = async()=>{
-    const arg = inp.value.trim();
-    if(!arg) return;
-    debateTurnCount++;
-    btn.disabled = true; inp.disabled = true;
-    choicesEl.innerHTML = '';
-    sayQuest('嗯，让我想想你说的……', {keep:true});
-    await new Promise(r=>setTimeout(r,800));
-    if(debateTurnCount >= step.max_turns){
-      await advanceQuest({text:arg});
-    } else {
-      try{
-        const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:arg}});
-        if(data.done){ await finishAdventure(); return; }
-        if(data.step && data.step.type==='debate' && data.step.reply){
-          renderDebateTurn(data.step);
-        } else if(data.step){
-          renderQuestStep(data.step);
-        }
-      }catch(e){
-        say('橙橙好像卡住了～', {keep:true, choices:[
-          {text:'🔄 再试', primary:true, fn:()=>renderDebateTurn(step)},
-        ]});
-      }
-    }
-  };
-  btn.onclick = submit;
-  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
-  inp.focus();
-}
-
-function renderSortStep(step){
-  const items = (step.items||[]).map((i,idx)=>({text:String(i.text||''), id:`sort_item_${idx}`}));
-  const buckets = step.buckets||[];
-  sayQuest(textHtml(step.prompt), {keep:true});
-  choicesEl.innerHTML = '';
-  const wrap = document.createElement('div');
-  wrap.className = 'sort-area';
-  const pool = document.createElement('div');
-  pool.className = 'cards-pool';
-  pool.style.gridTemplateColumns = 'repeat(auto-fill,minmax(8rem,1fr))';
-  const bucketsWrap = document.createElement('div');
-  bucketsWrap.className = 'sort-buckets';
-  const bucketEls = {};
-  buckets.forEach(b=>{
-    const el = document.createElement('div');
-    el.className = 'sort-bucket';
-    el.dataset.bucketId = b.id;
-    el.innerHTML = `<div class="bucket-label">${textHtml(b.label)}</div>`;
-    el.addEventListener('dragover',e=>{e.preventDefault(); el.classList.add('drop-active');});
-    el.addEventListener('dragleave',()=>el.classList.remove('drop-active'));
-    el.addEventListener('drop',e=>{
-      e.preventDefault();
-      el.classList.remove('drop-active');
-      const itemId = e.dataTransfer && e.dataTransfer.getData('text/plain');
-      moveSortItem(itemId, b.id);
-    });
-    bucketsWrap.appendChild(el);
-    bucketEls[b.id] = el;
-  });
-  const poolEls = {};
-  items.forEach(item=>{
-    const el = document.createElement('div');
-    el.className = 'sort-item';
-    el.textContent = item.text;
-    el.draggable = true;
-    el.dataset.itemId = item.id;
-    el.addEventListener('dragstart',e=>{
-      el.classList.add('dragging');
-      if(e.dataTransfer){ e.dataTransfer.setData('text/plain', item.id); e.dataTransfer.effectAllowed='move'; }
-    });
-    el.addEventListener('dragend',()=>el.classList.remove('dragging'));
-    el.addEventListener('pointerdown',e=>beginSortTouchDrag(e,item,el,bucketEls));
-    pool.appendChild(el);
-    poolEls[item.id] = {el, text:item.text, bucket:null};
-  });
-  wrap.append(bucketsWrap, pool);
-  choicesEl.appendChild(wrap);
-  const submitBtn = document.createElement('button');
-  submitBtn.className = 'choice primary';
-  submitBtn.textContent = '✅ 分好了！';
-  submitBtn.style.width = 'min(100%,44rem)';
-  submitBtn.onclick = ()=>{
-    const classifications = {};
-    Object.values(poolEls).forEach(v=>{
-      if(v.bucket) classifications[v.text] = v.bucket;
-    });
-    if(Object.keys(classifications).length < items.length){
-      sayQuest('还有没分完的呢！把它们拖到对应的分类里吧。', {keep:true});
-      return;
-    }
-    advanceQuest({classifications});
-  };
-  choicesEl.appendChild(submitBtn);
-
-  function moveSortItem(itemId, bucketId){
-    const item = poolEls[itemId];
-    if(!item) return;
-    item.el.remove();
-    item.bucket = bucketId;
-    bucketEls[bucketId].appendChild(item.el);
-    item.el.draggable = true;
-  }
-
-  function beginSortTouchDrag(event, item, source, bucketEls){
-    if(event.pointerType==='mouse') return;
-    const startX = event.clientX, startY = event.clientY;
-    let dragging = false, ghost = null;
-    source.setPointerCapture(event.pointerId);
-    const onMove = (e)=>{
-      if(!dragging && Math.hypot(e.clientX-startX, e.clientY-startY)<8) return;
-      e.preventDefault();
-      if(!dragging){
-        dragging = true;
-        source.classList.add('dragging');
-        ghost = source.cloneNode(true);
-        ghost.classList.remove('dragging');
-        ghost.classList.add('card-drag-ghost');
-        ghost.style.width = `${source.getBoundingClientRect().width}px`;
-        document.body.appendChild(ghost);
-      }
-      ghost.style.left = `${e.clientX}px`;
-      ghost.style.top = `${e.clientY}px`;
-      Object.values(bucketEls).forEach(el=>el.classList.toggle('drop-active', pointInsideElement(e.clientX, e.clientY, el)));
-    };
-    const onEnd = (e)=>{
-      source.removeEventListener('pointermove', onMove);
-      source.classList.remove('dragging');
-      if(ghost) ghost.remove();
-      Object.values(bucketEls).forEach(el=>el.classList.remove('drop-active'));
-      if(dragging){
-        e.preventDefault();
-        for(const [bid, el] of Object.entries(bucketEls)){
-          if(pointInsideElement(e.clientX, e.clientY, el)){ moveSortItem(item.id, bid); break; }
-        }
-      }
-    };
-    source.addEventListener('pointermove', onMove);
-    source.addEventListener('pointerup', onEnd, {once:true});
-    source.addEventListener('pointercancel', onEnd, {once:true});
-  }
-}
-
-function renderCreateStep(step){
-  sayQuest(`${textHtml(step.prompt)}<br><div class="create-ai-version"><b>橙橙的版本：</b>${textHtml(step.ai_example)}</div>`, {keep:true});
-  choicesEl.innerHTML = '';
-  const wrap = document.createElement('div');
-  wrap.className = 'quest-input-area';
-  wrap.innerHTML = `<input type="text" placeholder="${textHtml(step.placeholder||'写下你的版本……')}" maxlength="1000" /><button>提交</button>`;
-  choicesEl.appendChild(wrap);
-  const inp = wrap.querySelector('input');
-  const btn = wrap.querySelector('button');
-  const submit = async()=>{
-    const creation = inp.value.trim();
-    if(!creation) return;
-    btn.disabled = true; inp.disabled = true;
-    choicesEl.innerHTML = '';
-    sayQuest('让我看看你写的……', {keep:true});
-    await new Promise(r=>setTimeout(r,800));
+    cardsAskTurns++;
+    askWrap.remove();
+    sayQuest(`你问的：${textHtml(q)}`, {keep:true});
+    say('让我想想……', {keep:false});
     try{
-      const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:creation}});
-      if(data.done){ await finishAdventure(); return; }
-      if(data.step && data.step.reply){
-        sayQuest(`<b>${textHtml(data.step.reply)}</b>`, {keep:true, choices:[
-          {text:'⏭️ 继续', primary:true, fn:()=>advanceQuest({text:creation, acknowledged:true})},
-        ]});
-      } else if(data.step){
-        renderQuestStep(data.step);
-      }
+      const d = await postJson('/quest/cards-ask', {session:SID, question:q});
+      sayQuest(textHtml(d.reply), {keep:true, choices:[
+        {text:'🔄 继续问', fn:()=>renderCardsAskPhase(step)},
+        {text:'🍽️ 我来喂你了', primary:true, fn:()=>renderCardsFeedOnly(step)},
+      ]});
     }catch(e){
-      say('橙橙好像卡住了～', {keep:true, choices:[
-        {text:'🔄 再试', primary:true, fn:()=>renderCreateStep(step)},
+      say('橙橙没听清，再问一次？', {keep:true, choices:[
+        {text:'🔄 再问', primary:true, fn:()=>renderCardsAskPhase(step)},
       ]});
     }
   };
-  btn.onclick = submit;
-  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
+  btn.onclick = doAsk;
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') doAsk(); });
   inp.focus();
+}
+
+function renderCardsFeedOnly(step){
+  sayQuest(`好！现在把卡片拖到投喂区喂给我吧。`, {keep:true});
+  renderFeedArea();
 }
 
 function renderFeedArea(){
@@ -1790,8 +1574,8 @@ async function feedAndPredict(){
     });
     window._lastPrediction = d.reply;
     sayQuest(textHtml(d.reply) + '<br><br><b>你觉得我这次猜得怎么样？靠谱吗？</b>', {keep:true, choices:[
-      {text:'👍 我觉得靠谱！', fn:()=>kidJudges(true, d.reply)},
-      {text:'🤔 好像不太对…', fn:()=>kidJudges(false, d.reply)}
+      {text:'👍 我觉得靠谱！', fn:()=>kidJudges(true)},
+      {text:'🤔 好像不太对…', fn:()=>kidJudges(false)}
     ]});
   }catch(error){
     say(`橙橙好像卡住了～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
@@ -1810,28 +1594,28 @@ function retryFeed(message, reset=false){
   renderFeedArea();
 }
 
-async function kidJudges(thinksGood, lastReply){
+async function kidJudges(thinksGood){
   if(questBusy) return;
   questBusy=true;
   choicesEl.innerHTML='';
-  let shouldApply=false;
   try{
     await postJson('/quest/judge', {session:SID, phase:'predict', judgment:thinksGood ? 'reliable' : 'unreliable'});
     if(thinksGood){
-      shouldApply=true;
+      // 孩子认为靠谱 → 采纳 → 看现实后果
+      await applyToReality(window._lastPrediction);
     } else {
-      sayQuest('哇，你停下来检查了我的预测！<b>这是你自己做出的判断</b>。换一些线索，再喂我一次看看吧。', {keep:true, choices:[
+      // 孩子认为不靠谱 → 重新喂
+      sayQuest('哇，你停下来检查了我的预测！<b>这是你自己做出的判断</b>。换些线索，再喂我一次看看吧。', {keep:true, choices:[
         {text:'🔄 我重新喂你', primary:true, fn:()=>retryFeed('好，这次重新看看哪些线索真的能帮上忙！')}
       ]});
     }
   }catch(error){
     say(`刚才的判断没有记下来～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
-      {text:'🔄 再提交一次', primary:true, fn:()=>kidJudges(thinksGood, lastReply)},
+      {text:'🔄 再提交一次', primary:true, fn:()=>kidJudges(thinksGood)},
     ]});
   }finally{
     questBusy=false;
   }
-  if(shouldApply) applyToReality(lastReply);
 }
 
 async function applyToReality(prediction){

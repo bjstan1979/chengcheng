@@ -169,7 +169,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "function beginTouchCardDrag",
             "function moveTouchCardDrag",
             "touch-action:none",
-            "点卡片听内容，再把有用的卡片拖到投喂区",
+            "先看看这些卡片，有问题可以问我",
         ):
             self.assertIn(contract, self.html)
 
@@ -180,7 +180,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "speechTextFromHtml",
             "say(text,{...opts,voiceText:speechText})",
             "playReplySpeech(speechText)",
-            "sayQuest(`${textHtml(data.opening",
+            "sayQuest(textHtml(data.opening",
             "sayQuest(textHtml(d.reply)",
             "pause.disabled=true",
             "button.disabled=false",
