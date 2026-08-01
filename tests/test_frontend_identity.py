@@ -3,12 +3,14 @@ from pathlib import Path
 
 
 HTML_PATH = Path(__file__).parent.parent / "chengcheng" / "index.html"
+TOKENS_PATH = Path(__file__).parent.parent / "tokens.css"
 
 
 class FrontendIdentityContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.html = HTML_PATH.read_text(encoding="utf-8")
+        cls.tokens = TOKENS_PATH.read_text(encoding="utf-8")
 
     def test_identity_bootstrap_gates_the_companion_app(self):
         self.assertIn("body:not(.app-ready) .stage", self.html)
@@ -69,9 +71,34 @@ class FrontendIdentityContractTests(unittest.TestCase):
     def test_identity_ui_has_mobile_reflow_and_reduced_motion(self):
         self.assertIn(".dashboard-grid { display:grid", self.html)
         self.assertIn(".form-row, .dashboard-grid { grid-template-columns:1fr; }", self.html)
-        self.assertIn(".stage { justify-content:flex-start; padding:72px 12px 18px; }", self.html)
+        self.assertIn(
+            ".stage { justify-content:flex-start; padding:var(--space-app-header) var(--space-sm) var(--space-md); }",
+            self.html,
+        )
         self.assertIn("@media (prefers-reduced-motion:reduce)", self.html)
         self.assertIn("button:focus-visible,input:focus-visible", self.html)
+
+    def test_quest_cards_wrap_long_text_inside_their_grid_track(self):
+        data_card_rule = self.html.split(".data-card {", 1)[1].split("}", 1)[0]
+        self.assertIn("min-width:0", data_card_rule)
+        self.assertIn("overflow-wrap:anywhere", data_card_rule)
+        self.assertIn("white-space:normal", data_card_rule)
+
+    def test_child_ui_avoids_dark_blocks_and_mascot_status_overlay(self):
+        self.assertNotIn('content:"橙橙在线"', self.html)
+        primary_choice = self.html.split(".choice.primary {", 1)[1].split("}", 1)[0]
+        self.assertIn("background:var(--color-accent-soft)", primary_choice)
+        self.assertNotIn("background:var(--color-ink)", primary_choice)
+
+    def test_buttons_and_icons_use_warm_action_colors_instead_of_danger_red(self):
+        self.assertIn("--color-accent: oklch(51% 0.16 58)", self.tokens)
+        self.assertIn("--color-recording: oklch(63% 0.14 82)", self.tokens)
+        self.assertNotIn("background:var(--color-danger)", self.html)
+        recording_rule = self.html.split(
+            ".mic-btn:active,.mic-btn.recording {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("background:var(--color-recording)", recording_rule)
+        self.assertNotIn("var(--color-danger)", recording_rule)
 
     def test_avatar_upload_supports_editing_limits_and_emoji_fallback(self):
         for contract in (
@@ -115,6 +142,46 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("no-speech", self.html)
         self.assertIn("需要家长在浏览器里允许麦克风", self.html)
         self.assertNotIn("localStorage.setItem('audio", self.html)
+
+    def test_voice_recognition_biases_and_normalizes_chengcheng_name(self):
+        for contract in (
+            "function normalizeRecognitionText",
+            "window.SpeechRecognitionPhrase",
+            "new RecognitionPhrase('橙橙',10)",
+            "常常|程程|成成|晨晨|承承|诚诚|橙城",
+            "normalizeRecognitionText(`${voiceTranscript}${voiceInterimTranscript}`)",
+        ):
+            self.assertIn(contract, self.html)
+
+    def test_quest_cards_click_to_speak_and_drag_to_feed(self):
+        for contract in (
+            "el.draggable=true",
+            "playCardSpeech(c.text)",
+            "event.dataTransfer.setData('text/plain',c.card_id)",
+            "zone.addEventListener('drop'",
+            "function feedQuestCard",
+            "function beginTouchCardDrag",
+            "function moveTouchCardDrag",
+            "touch-action:none",
+            "点卡片听内容，再把有用的卡片拖到投喂区",
+        ):
+            self.assertIn(contract, self.html)
+
+    def test_quest_dialogue_has_auto_voice_and_play_pause_control(self):
+        for contract in (
+            'id="cardAudio"',
+            "function sayQuest",
+            "speechTextFromHtml",
+            "say(text,{...opts,voiceText:speechText})",
+            "playReplySpeech(speechText)",
+            "sayQuest(`${textHtml(data.opening",
+            "sayQuest(textHtml(d.reply)",
+            "pause.disabled=true",
+            "button.disabled=false",
+            "pause.setAttribute('aria-label','暂停橙橙语音')",
+            "function playCardSpeech",
+        ):
+            self.assertIn(contract, self.html)
 
     def test_voice_backend_uses_mmx_streaming_tts_only(self):
         self.assertNotIn("/api/speech/transcribe", self.html)

@@ -598,6 +598,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
     raise RuntimeError("memory chat exceeded tool round limit")
 
 HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
+TOKENS_CSS = (_HERE.parent / 'tokens.css').read_text(encoding='utf-8')
 SESSIONS = {}
 
 
@@ -949,6 +950,13 @@ class H(BaseHTTPRequestHandler):
             self.handle_identity_get()
         elif self.path in ('/', '/index.html'):
             self._send(200, HTML, 'text/html; charset=utf-8')
+        elif self.path == '/tokens.css':
+            self._send(
+                200,
+                TOKENS_CSS,
+                'text/css; charset=utf-8',
+                headers={'Cache-Control': 'no-cache'},
+            )
         else:
             self._send(404, '{"error":"not found"}')
 
@@ -1568,7 +1576,7 @@ class H(BaseHTTPRequestHandler):
         }, ensure_ascii=False))
 
 if __name__ == '__main__':
-    port = 8899
+    port = int(os.environ.get('CHENGCHENG_PORT', '8899'))
     identity_store = get_identity_store()
     print(f"橙橙后端已启动: http://127.0.0.1:{port}")
     print(f"模型: {MODEL}")

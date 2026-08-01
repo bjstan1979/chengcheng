@@ -2,220 +2,248 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>橙橙 - 你的AI小伙伴</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#f7f1e8">
+<title>橙橙 · AI 小伙伴</title>
+<link rel="stylesheet" href="../tokens.css">
 <style>
-  * { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; -webkit-tap-highlight-color:transparent; }
-  html,body { height:100%; overflow:hidden; }
-  body { background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); display:flex; flex-direction:column; user-select:none; }
+  /* Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V5
+   * Hallmark · genre: playful · macrostructure: Workbench · theme: Hum
+   * tone: trusted, bright, playfully precise · anchor hue: warm orange
+   * audience: children primary, parents secondary · designed-as-app
+   * contrast: pass (40-41) · tokens: pass (48) · mobile: pass (34,49-57)
+   */
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; overflow:hidden; overflow-x:clip; }
+  body { display:flex; flex-direction:column; background:var(--color-paper); color:var(--color-ink); font-family:var(--font-body); font-size:var(--text-base); user-select:none; }
   button,input { font:inherit; }
+  button { white-space:nowrap; }
+  button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+  button[aria-busy="true"] { opacity:.7; cursor:progress; }
+  button.error { border-color:var(--color-danger); color:var(--color-danger); }
+  button.success { border-color:var(--color-secondary); color:var(--color-secondary); }
+  h1,h2,h3,h4,h5,h6 { min-width:0; overflow-wrap:anywhere; font-style:normal; letter-spacing:0; }
   [hidden] { display:none !important; }
-  button:focus-visible,input:focus-visible { outline:3px solid #7A4E32; outline-offset:3px; }
-  body:not(.app-ready) .stage, body:not(.app-ready) .input-area, body:not(.app-ready) .profile-bar { display:none; }
+  button:focus-visible,input:focus-visible { outline:2px solid var(--color-focus); outline-offset:2px; }
+  .send-btn:focus-visible { outline-color:var(--color-surface); box-shadow:0 0 0 var(--space-2xs) var(--color-focus); }
+  body:not(.app-ready) .stage, body:not(.app-ready) .input-area, body:not(.app-ready) .profile-bar, body:not(.app-ready) .app-header { display:none; }
 
-  .identity-shell { position:fixed; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; overflow-y:auto; padding:28px 18px; background:linear-gradient(160deg,#FFF3E8,#FFE0C7 50%,#FFD0B0); }
+  .identity-shell { position:fixed; inset:0; z-index:var(--z-modal); display:grid; place-items:center; overflow-y:auto; padding:max(var(--space-lg),env(safe-area-inset-top)) max(var(--space-md),env(safe-area-inset-right)) max(var(--space-lg),env(safe-area-inset-bottom)) max(var(--space-md),env(safe-area-inset-left)); background:var(--color-paper-2); }
   .identity-shell.hidden { display:none; }
-  .identity-card { width:min(100%,760px); background:rgba(255,255,255,.95); border:1px solid rgba(255,255,255,.9); border-radius:24px; padding:30px; color:#5A3A28; box-shadow:0 18px 55px rgba(154,74,34,.18); }
-  .identity-card.wide { width:min(100%,980px); }
-  .identity-brand { display:flex; align-items:center; gap:14px; margin-bottom:24px; }
-  .identity-brand-mark { width:54px; height:54px; display:grid; place-items:center; border-radius:50%; background:#FF7A3D; color:#fff; font-size:30px; box-shadow:0 8px 22px rgba(255,122,61,.28); }
-  .identity-brand h1 { font-size:26px; line-height:1.2; }
-  .identity-brand p { margin-top:4px; color:#8A654F; font-size:15px; }
-  .identity-card h2 { font-size:24px; margin-bottom:8px; }
-  .identity-card h3 { font-size:18px; }
-  .identity-lead { color:#7D5D49; line-height:1.65; margin-bottom:22px; }
-  .identity-form { display:grid; gap:16px; }
-  .field { display:grid; gap:7px; color:#694735; font-weight:650; }
-  .field input { width:100%; border:2px solid #E9C4AC; border-radius:12px; background:#fff; padding:13px 14px; color:#4E3325; user-select:text; }
-  .field input::placeholder { color:#A88773; }
-  .form-row { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
-  .action-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:4px; }
-  .ui-btn { min-height:46px; border:2px solid #E7B997; border-radius:12px; padding:10px 17px; background:#fff; color:#704730; font-weight:700; cursor:pointer; }
-  .ui-btn.primary { border-color:#D95D25; background:#D95D25; color:#fff; }
-  .ui-btn.quiet { border-color:transparent; background:transparent; color:#8A583C; }
+  .identity-card { position:relative; width:min(100%,48rem); padding:clamp(var(--space-lg),4vw,var(--space-xl)); overflow:hidden; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); color:var(--color-ink); box-shadow:0 var(--space-sm) var(--space-xl) var(--color-shadow); }
+  .identity-card::before { content:""; position:absolute; inset-block-start:0; inset-inline:0; height:var(--space-2xs); background:var(--color-accent); }
+  .identity-card.wide { width:min(100%,68rem); }
+  .identity-brand { display:flex; align-items:center; gap:var(--space-sm); margin-bottom:var(--space-xl); }
+  .identity-brand-mark { width:3rem; height:3rem; display:grid; place-items:center; border-radius:var(--radius-control); background:var(--color-ink); color:var(--color-accent-ink); font-size:var(--text-lg); }
+  .identity-brand h1 { font-family:var(--font-display); font-size:var(--text-xl); font-style:normal; line-height:1.1; letter-spacing:0; }
+  .identity-brand p { margin-top:var(--space-2xs); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-sm); }
+  .identity-card h2 { margin-bottom:var(--space-xs); font-family:var(--font-display); font-size:clamp(var(--text-xl),4vw,var(--text-2xl)); font-style:normal; line-height:1.2; letter-spacing:0; overflow-wrap:anywhere; min-width:0; }
+  .identity-card h3 { font-family:var(--font-display); font-size:var(--text-lg); font-style:normal; letter-spacing:0; }
+  .identity-lead { max-width:60ch; margin-bottom:var(--space-lg); color:var(--color-ink-2); line-height:1.65; }
+  .identity-form { display:grid; gap:var(--space-md); }
+  .field { display:grid; gap:var(--space-xs); color:var(--color-ink-2); font-weight:700; }
+  .field input { width:100%; min-height:3rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); outline:2px solid transparent; background:var(--color-surface); padding:var(--space-sm) var(--space-md); color:var(--color-ink); user-select:text; }
+  .field input::placeholder { color:var(--color-muted); }
+  .form-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-sm); }
+  .action-row { display:flex; flex-wrap:wrap; gap:var(--space-xs); align-items:center; margin-top:var(--space-2xs); }
+  .ui-btn { min-height:2.875rem; border:var(--rule-hairline) solid var(--color-ink); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-md); background:var(--color-surface); color:var(--color-ink); font-weight:750; cursor:pointer; transition:transform var(--dur-micro) var(--ease-out),opacity var(--dur-micro) var(--ease-out); }
+  .ui-btn.primary { border-color:var(--color-accent); background:var(--color-accent-soft); color:var(--color-ink); }
+  .ui-btn.quiet { border-color:transparent; background:transparent; color:var(--color-ink-2); }
+  .ui-btn:hover { transform:translateY(-1px); }
+  .ui-btn:active { transform:translateY(0); }
   .ui-btn:disabled { opacity:.55; cursor:default; }
-  .identity-error { min-height:20px; margin-top:12px; color:#A5362B; font-weight:650; line-height:1.45; }
-  .profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:18px 0 22px; }
-  .profile-choice { min-height:82px; display:flex; align-items:center; gap:13px; border:2px solid #EBC4AA; border-radius:16px; padding:14px 16px; background:#FFF9F4; color:#5A3A28; text-align:left; cursor:pointer; }
-  .profile-choice:hover { border-color:#D95D25; }
-  .profile-avatar { position:relative; width:48px; height:48px; display:grid; place-items:center; flex:0 0 48px; overflow:hidden; border-radius:50%; background:#FFE5D2; font-size:27px; }
+  .identity-error { min-height:1.25rem; margin-top:var(--space-sm); color:var(--color-danger); font-weight:700; line-height:1.45; }
+  .profile-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm); margin:var(--space-lg) 0; }
+  .profile-choice { position:relative; min-height:5.5rem; display:flex; align-items:center; gap:var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); padding:var(--space-sm) var(--space-md); background:var(--color-paper); color:var(--color-ink); text-align:start; cursor:pointer; transition:transform var(--dur-short) var(--ease-out),border-color var(--dur-micro) var(--ease-out); }
+  .profile-choice::after { content:"→"; margin-inline-start:auto; color:var(--color-accent); font-size:var(--text-lg); }
+  .profile-choice:hover { transform:translateY(-2px); border-color:var(--color-accent); }
+  .profile-choice:active { transform:translateY(0); }
+  .profile-avatar { position:relative; width:3rem; height:3rem; display:grid; place-items:center; flex:0 0 3rem; overflow:hidden; border-radius:var(--radius-round); background:var(--color-accent-soft); font-size:var(--text-lg); }
   .profile-avatar img, #profileAvatar img, .avatar-preview img { position:absolute; inset:0; z-index:1; width:100%; height:100%; object-fit:cover; }
   .profile-avatar .avatar-fallback { position:relative; z-index:0; }
-  .profile-choice strong { display:block; font-size:18px; }
-  .profile-choice small { display:block; margin-top:3px; color:#96705A; }
-  .dashboard-grid { display:grid; grid-template-columns:minmax(280px,.8fr) minmax(320px,1.2fr); gap:24px; }
+  .profile-choice strong { display:block; font-size:var(--text-md); }
+  .profile-choice small { display:block; margin-top:var(--space-2xs); color:var(--color-muted); }
+  .dashboard-grid { display:grid; grid-template-columns:minmax(17rem,.8fr) minmax(20rem,1.2fr); gap:var(--space-xl); }
   .dashboard-section { min-width:0; }
-  .dashboard-section + .dashboard-section { border-left:1px solid #F0D7C6; padding-left:24px; }
-  .child-list { display:grid; gap:9px; margin:14px 0 22px; }
-  .child-row { display:flex; align-items:center; gap:10px; padding:11px 12px; border-radius:13px; background:#FFF6EF; }
-  .child-row .ui-btn { margin-left:auto; min-height:38px; padding:7px 11px; }
-  .child-actions { display:flex; gap:7px; margin-left:auto; }
-  .child-actions .ui-btn { margin-left:0; }
-  .avatar-editor { display:grid; grid-template-columns:96px minmax(0,1fr); gap:14px; align-items:center; padding:14px; border-radius:14px; background:#FFF6EF; }
-  .avatar-preview { position:relative; width:82px; height:82px; display:grid; place-items:center; overflow:hidden; border:2px solid #E9B996; border-radius:50%; background:#FFE5D2; font-size:38px; }
-  .avatar-upload { display:grid; gap:8px; min-width:0; }
-  .file-picker-label { position:relative; width:max-content; display:inline-flex; align-items:center; border:1px solid #D88A5D; border-radius:9px; padding:9px 13px; background:#fff; color:#704730; font-weight:700; cursor:pointer; }
+  .dashboard-section + .dashboard-section { border-inline-start:var(--rule-hairline) solid var(--color-rule); padding-inline-start:var(--space-xl); }
+  .child-list { display:grid; gap:var(--space-xs); margin:var(--space-sm) 0 var(--space-lg); }
+  .child-row { display:flex; align-items:center; gap:var(--space-xs); padding:var(--space-xs) var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-paper); }
+  .child-row .ui-btn { min-height:2.375rem; padding:var(--space-xs) var(--space-sm); }
+  .child-actions { display:flex; gap:var(--space-xs); margin-inline-start:auto; }
+  .avatar-editor { display:grid; grid-template-columns:6rem minmax(0,1fr); gap:var(--space-sm); align-items:center; padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper-2); }
+  .avatar-preview { position:relative; width:5rem; height:5rem; display:grid; place-items:center; overflow:hidden; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-accent-soft); font-size:var(--text-2xl); }
+  .avatar-upload { display:grid; gap:var(--space-xs); min-width:0; }
+  .file-picker-label { position:relative; width:max-content; display:inline-flex; align-items:center; border:var(--rule-hairline) solid var(--color-ink); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-sm); background:var(--color-surface); color:var(--color-ink); font-weight:700; cursor:pointer; }
   .file-picker-label input { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; }
-  .file-picker-label:focus-within { outline:3px solid #7A4E32; outline-offset:3px; }
-  .upload-note { color:#876650; font-size:13px; line-height:1.5; }
-  .upload-note.error { color:#A5362B; font-weight:700; }
-  .remove-image-option { display:none; align-items:center; gap:8px; color:#704730; font-size:14px; }
+  .file-picker-label:focus-within { outline:2px solid var(--color-focus); outline-offset:2px; }
+  .upload-note { color:var(--color-muted); font-size:var(--text-sm); line-height:1.5; }
+  .upload-note.error { color:var(--color-danger); font-weight:700; }
+  .remove-image-option { display:none; align-items:center; gap:var(--space-xs); color:var(--color-ink-2); font-size:var(--text-sm); }
   .remove-image-option.show { display:flex; }
-  .remove-image-option input { width:18px; height:18px; }
-  .login-profile { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+  .remove-image-option input { width:1.125rem; height:1.125rem; }
+  .login-profile { display:flex; align-items:center; gap:var(--space-sm); margin-bottom:var(--space-xs); }
   .login-profile h2 { margin:0; }
-  .memory-list { display:grid; gap:10px; margin-top:14px; }
-  .memory-item { border-left:4px solid #E8763A; padding:12px 14px; border-radius:4px 12px 12px 4px; background:#FFF7F1; line-height:1.55; }
-  .memory-item.safety { border-left-color:#3F7C78; background:#F0F8F7; }
-  .memory-meta { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:5px; color:#8A6651; font-size:13px; }
+  .memory-list { display:grid; gap:var(--space-xs); margin-top:var(--space-sm); }
+  .memory-item { border-inline-start:var(--space-2xs) solid var(--color-accent); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper); line-height:1.55; }
+  .memory-item.safety { border-inline-start-color:var(--color-secondary); background:var(--color-secondary-soft); }
+  .memory-meta { display:flex; flex-wrap:wrap; gap:var(--space-xs); margin-bottom:var(--space-2xs); color:var(--color-muted); font-size:var(--text-sm); }
   .memory-status { font-weight:700; }
-  .empty-state { margin-top:14px; padding:24px 16px; border-radius:14px; background:#FFF7F1; color:#82614D; text-align:center; line-height:1.6; }
-  .disclosure-list { display:grid; gap:12px; margin:20px 0 24px; }
-  .disclosure-point { display:flex; gap:12px; padding:14px; border-radius:14px; background:#FFF5ED; line-height:1.55; }
-  .disclosure-point span { font-size:23px; }
-  .profile-bar { position:fixed; top:12px; right:14px; z-index:15; display:flex; align-items:center; gap:8px; padding:7px 8px 7px 12px; border:1px solid rgba(255,255,255,.85); border-radius:16px; background:rgba(255,255,255,.76); color:#694735; box-shadow:0 8px 24px rgba(145,75,39,.12); backdrop-filter:blur(10px); }
-  #profileAvatar { position:relative; width:30px; height:30px; display:grid; place-items:center; overflow:hidden; flex:0 0 30px; border-radius:50%; background:#FFE5D2; }
-  .profile-bar button { width:38px; height:38px; border:0; border-radius:10px; background:#FFF2E8; color:#694735; cursor:pointer; font-size:18px; }
+  .empty-state { margin-top:var(--space-sm); padding:var(--space-lg) var(--space-md); border:var(--rule-hairline) dashed var(--color-rule); border-radius:var(--radius-card); background:var(--color-paper); color:var(--color-ink-2); text-align:center; line-height:1.6; }
+  .disclosure-list { display:grid; gap:var(--space-sm); margin:var(--space-lg) 0; }
+  .disclosure-point { display:flex; gap:var(--space-sm); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper-2); line-height:1.55; }
+  .disclosure-point span { font-size:var(--text-lg); }
+
+  .app-header { position:fixed; inset-block-start:0; inset-inline:0; z-index:var(--z-sticky); height:4.5rem; display:flex; align-items:center; padding-inline:max(var(--space-lg),env(safe-area-inset-left)); border-block-end:var(--rule-hairline) solid var(--color-rule); background:var(--color-paper); }
+  .app-brand { display:flex; align-items:center; gap:var(--space-xs); font-family:var(--font-display); font-size:var(--text-lg); font-weight:800; }
+  .app-brand-mark { width:1.75rem; height:1.75rem; display:grid; place-items:center; border-radius:var(--radius-control); background:var(--color-accent); color:var(--color-accent-ink); font-family:var(--font-label); font-size:var(--text-sm); }
+  .app-status { display:flex; align-items:center; gap:var(--space-xs); margin-inline-start:var(--space-lg); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .app-status::before { content:""; width:var(--space-xs); height:var(--space-xs); border-radius:var(--radius-round); background:var(--color-secondary); }
+  .profile-bar { position:fixed; top:var(--space-sm); right:max(var(--space-lg),env(safe-area-inset-right)); z-index:var(--z-sticky); height:3rem; display:flex; align-items:center; gap:var(--space-xs); padding:var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-surface); color:var(--color-ink); }
+  #profileAvatar { position:relative; width:2rem; height:2rem; display:grid; place-items:center; overflow:hidden; flex:0 0 2rem; border-radius:var(--radius-round); background:var(--color-accent-soft); }
+  .profile-bar button { width:2.25rem; height:2.25rem; border:0; border-radius:var(--radius-round); background:var(--color-paper-2); color:var(--color-ink); cursor:pointer; font-size:var(--text-md); transition:transform var(--dur-micro) var(--ease-out); }
+  .profile-bar button:active { transform:scale(.94); }
   .profile-bar-name { font-weight:750; }
 
-  .stage { flex:1; min-height:0; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; padding:24px 20px 18px; overflow-y:auto; }
+  .stage { flex:1; min-height:0; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; padding:6rem var(--space-lg) var(--space-lg); overflow-y:auto; }
+  .companion-row { width:min(100%,64rem); display:grid; grid-template-columns:minmax(10rem,15rem) minmax(18rem,1fr); grid-template-areas:"buddy bubble"; align-items:center; gap:clamp(var(--space-lg),4vw,var(--space-2xl)); flex-shrink:0; }
+  .buddy { grid-area:buddy; position:relative; display:block; border:0; padding:0; background:transparent; cursor:pointer; transition:transform var(--dur-micro) var(--ease-out); }
+  .buddy:active { transform:scale(.97); }
+  .buddy img { display:block; width:min(100%,15rem); aspect-ratio:1; border-radius:var(--radius-card); object-fit:cover; border:var(--rule-hairline) solid var(--color-rule); box-shadow:0 var(--space-xs) var(--space-lg) var(--color-shadow); }
+  .buddy.talking img { animation:bob var(--dur-short) infinite alternate var(--ease-in-out); }
+  @keyframes bob { from{transform:scale(1)} to{transform:scale(1.025)} }
 
-  .companion-row { width:min(100%,900px); display:grid; grid-template-columns:230px minmax(300px,560px); grid-template-areas:"buddy bubble"; align-items:center; justify-content:center; gap:32px; flex-shrink:0; }
-
-  /* 伙伴（真实吉祥物形象） */
-  .buddy { grid-area:buddy; position:relative; cursor:pointer; animation:float 3s ease-in-out infinite; transition:transform .2s; }
-  .buddy:active { transform:scale(.95); }
-  @keyframes float { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-12px)} }
-  .buddy img { width:230px; height:230px; border-radius:50%; object-fit:cover; box-shadow:0 16px 40px rgba(255,122,61,.3); border:6px solid #fff; }
-  .buddy.talking img { animation:bob .35s infinite alternate; }
-  @keyframes bob { from{transform:scale(1)} to{transform:scale(1.05)} }
-
-  /* 气泡 */
-  .bubble { grid-area:bubble; position:relative; width:100%; background:#fff; border-radius:24px; padding:20px 54px 34px 26px; max-width:560px; min-width:300px; box-shadow:0 8px 30px rgba(230,120,50,.25); font-size:23px; color:#5A3A28; line-height:1.55; text-align:center; opacity:0; transition:opacity .3s; }
+  .bubble { grid-area:bubble; position:relative; width:100%; min-width:0; max-width:44rem; padding:clamp(var(--space-lg),4vw,var(--space-xl)); padding-block-end:calc(var(--space-xl) + var(--space-sm)); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); color:var(--color-ink); font-family:var(--font-display); font-size:clamp(var(--text-md),2.2vw,var(--text-xl)); font-weight:700; line-height:1.5; text-align:start; opacity:0; box-shadow:0 var(--space-xs) var(--space-lg) var(--color-shadow); transition:opacity var(--dur-short) var(--ease-out),transform var(--dur-short) var(--ease-out); transform:translateY(var(--space-xs)); }
   .bubble.show { opacity:1; }
-  .bubble::after { content:''; position:absolute; top:50%; right:100%; transform:translateY(-50%); border:15px solid transparent; border-right-color:#fff; }
-  .bubble-audio-controls { position:absolute; right:12px; bottom:10px; display:flex; }
-  .bubble-audio-controls button { width:30px; height:30px; border:0; border-radius:50%; background:#FFF0E5; color:#694735; cursor:pointer; font-size:15px; line-height:30px; }
-  .bubble-audio-controls button:hover { background:#FFE0CC; }
+  .bubble.show { transform:none; }
+  .bubble::before { content:"橙橙说"; display:block; margin-bottom:var(--space-sm); color:var(--color-accent); font-family:var(--font-label); font-size:var(--text-xs); font-weight:700; }
+  .bubble-audio-controls { position:absolute; inset-inline-end:var(--space-md); inset-block-end:var(--space-md); display:flex; }
+  .bubble-audio-controls button { width:2.25rem; height:2.25rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-paper); color:var(--color-ink); cursor:pointer; font-size:var(--text-sm); }
+  .choices { display:flex; flex-direction:column; gap:var(--space-xs); width:min(100%,44rem); margin-top:var(--space-lg); margin-inline-start:min(var(--space-workbench-offset),26vw); }
+  .choice { min-height:3.25rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-sm) var(--space-md); background:var(--color-surface); color:var(--color-ink); font-size:var(--text-md); font-weight:700; cursor:pointer; text-align:start; transition:transform var(--dur-micro) var(--ease-out),border-color var(--dur-micro) var(--ease-out); }
+  .choice::after { content:"→"; float:inline-end; color:var(--color-accent); }
+  .choice:hover { transform:translateX(var(--space-2xs)); border-color:var(--color-accent); }
+  .choice:active { transform:none; }
+  .choice.primary { border-color:var(--color-accent); background:var(--color-accent-soft); color:var(--color-ink); }
+  .choice.primary::after { color:var(--color-accent); }
+  .tap-hint { margin-top:var(--space-sm); margin-inline-start:min(var(--space-workbench-offset),26vw); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-sm); flex-shrink:0; }
 
-  /* 选项按钮（冒险选择） */
-  .choices { display:flex; flex-direction:column; gap:12px; width:100%; max-width:480px; margin-top:20px; }
-  .choice { background:#fff; border:3px solid #FFD0B0; border-radius:20px; padding:18px 22px; font-size:21px; color:#5A3A28; cursor:pointer; text-align:center; box-shadow:0 4px 14px rgba(230,120,50,.12); transition:all .15s; }
-  .choice:active { transform:scale(.97); background:#FFF0E4; }
-  .choice.primary { background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; border-color:transparent; font-weight:700; }
-
-  .tap-hint { position:static; margin-top:14px; color:#C78B62; font-size:15px; opacity:.7; flex-shrink:0; }
-
-  /* ===== 冒险报告 ===== */
-  .report-overlay { position:fixed; inset:0; background:rgba(255,243,232,.98); z-index:50; display:none; overflow-y:auto; padding:30px 20px; }
+  .report-overlay { position:fixed; inset:0; z-index:var(--z-modal); display:none; overflow-y:auto; padding:var(--space-xl) var(--space-md); background:var(--color-paper-2); }
   .report-overlay.show { display:flex; flex-direction:column; align-items:center; }
-  .report-card { background:#fff; border-radius:32px; max-width:640px; width:100%; padding:40px 36px; box-shadow:0 20px 60px rgba(255,122,61,.25); }
+  .report-card { max-width:40rem; width:100%; padding:clamp(var(--space-lg),4vw,var(--space-xl)); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); box-shadow:0 var(--space-sm) var(--space-xl) var(--color-shadow); }
   .report-badge { text-align:center; }
-  .report-badge .medal { font-size:80px; display:inline-block; animation:bounceIn .6s; }
-  @keyframes bounceIn { 0%{transform:scale(0)} 70%{transform:scale(1.2)} 100%{transform:scale(1)} }
-  .report-title { font-size:30px; color:#5A3A28; font-weight:800; text-align:center; margin-top:12px; }
-  .report-done { text-align:center; color:#E8763A; font-size:17px; font-weight:600; margin-top:6px; }
-  .report-section { margin-top:28px; }
-  .report-section h3 { font-size:19px; color:#E8763A; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
-  .report-problem { background:#FFF3E8; border-radius:16px; padding:18px 20px; font-size:17px; color:#5A3A28; line-height:1.6; }
-  .foot-item { display:flex; gap:12px; padding:12px 0; border-bottom:1px dashed #FFE0CC; font-size:16px; color:#5A3A28; line-height:1.5; }
+  .report-badge .medal { display:inline-block; font-size:4rem; animation:reportIn var(--dur-long) var(--ease-out); }
+  @keyframes reportIn { from{transform:scale(.88);opacity:0} to{transform:none;opacity:1} }
+  .report-title { margin-top:var(--space-sm); color:var(--color-ink); font-family:var(--font-display); font-size:var(--text-2xl); font-style:normal; font-weight:800; text-align:center; }
+  .report-done { margin-top:var(--space-xs); color:var(--color-accent); font-size:var(--text-md); font-weight:700; text-align:center; }
+  .report-section { margin-top:var(--space-lg); }
+  .report-section h3 { display:flex; align-items:center; gap:var(--space-xs); margin-bottom:var(--space-sm); color:var(--color-accent); font-family:var(--font-display); font-size:var(--text-md); font-style:normal; }
+  .report-problem { border-radius:var(--radius-card); padding:var(--space-md); background:var(--color-paper-2); color:var(--color-ink); font-size:var(--text-md); line-height:1.6; }
+  .foot-item { display:flex; gap:var(--space-sm); padding:var(--space-sm) 0; border-block-end:var(--rule-hairline) dashed var(--color-rule); color:var(--color-ink); line-height:1.5; }
   .foot-item:last-child { border-bottom:none; }
-  .foot-item .check { color:#4CAF50; font-weight:800; flex-shrink:0; }
-  .star-box { background:linear-gradient(135deg,#FFF3D6,#FFE8B0); border-radius:16px; padding:20px; text-align:center; }
-  .star-box .icon { font-size:44px; }
-  .star-box .name { font-size:20px; font-weight:800; color:#B8860B; margin-top:6px; }
-  .report-learn { background:#F0F7FF; border-radius:16px; padding:18px 20px; font-size:16px; color:#3A4A5A; line-height:1.7; }
-  .report-btn { display:block; width:100%; margin-top:28px; background:linear-gradient(135deg,#FF9A56,#FF7A3D); border:none; border-radius:20px; padding:18px; color:#fff; font-size:20px; font-weight:700; cursor:pointer; }
+  .foot-item .check { color:var(--color-secondary); font-weight:800; flex-shrink:0; }
+  .star-box { border-radius:var(--radius-card); padding:var(--space-lg); background:var(--color-accent-soft); text-align:center; }
+  .star-box .icon { font-size:var(--text-2xl); }
+  .star-box .name { margin-top:var(--space-xs); color:var(--color-ink); font-size:var(--text-md); font-weight:800; }
+  .report-learn { border-radius:var(--radius-card); padding:var(--space-md); background:var(--color-secondary-soft); color:var(--color-ink); line-height:1.7; }
+  .report-btn { display:block; width:100%; min-height:3.25rem; margin-top:var(--space-lg); border:var(--rule-hairline) solid var(--color-secondary); border-radius:var(--radius-control); padding:var(--space-sm); background:var(--color-secondary-soft); color:var(--color-ink); font-size:var(--text-md); font-weight:700; cursor:pointer; }
   .report-btn:active { transform:scale(.98); }
 
-  /* ===== 喂数据卡片 ===== */
-  .feed-area { width:100%; max-width:none; margin-top:14px; }
-  .feed-zone { background:rgba(255,255,255,.6); border:3px dashed #FFB25E; border-radius:20px; min-height:76px; padding:12px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:center; margin-bottom:14px; }
-  .feed-zone .hint { color:#C78B62; font-size:16px; }
-  .feed-zone .feed-btn { background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; border:none; border-radius:16px; padding:12px 28px; font-size:19px; font-weight:700; cursor:pointer; }
-  .cards-pool { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
-  .data-card { min-height:112px; display:flex; flex-direction:column; align-items:center; justify-content:center; overflow-wrap:anywhere; background:#fff; border:3px solid #FFD0B0; border-radius:16px; padding:14px 18px; font-size:17px; color:#5A3A28; cursor:pointer; box-shadow:0 4px 12px rgba(230,120,50,.12); transition:all .18s; text-align:center; }
+  .feed-area { width:100%; max-width:none; margin-top:var(--space-sm); }
+  .feed-zone { min-height:5rem; display:flex; flex-wrap:wrap; gap:var(--space-xs); align-items:center; justify-content:center; margin-bottom:var(--space-sm); padding:var(--space-sm); border:var(--rule-strong) dashed var(--color-rule); border-radius:var(--radius-card); background:var(--color-paper); transition:border-color var(--dur-micro) var(--ease-out),background var(--dur-micro) var(--ease-out),transform var(--dur-micro) var(--ease-out); }
+  .feed-zone.drag-over { border-color:var(--color-accent); background:var(--color-accent-soft); transform:scale(1.01); }
+  .feed-zone .hint { color:var(--color-muted); }
+  .feed-zone .feed-btn { border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-control); padding:var(--space-sm) var(--space-lg); background:var(--color-accent-soft); color:var(--color-ink); font-size:var(--text-md); font-weight:700; cursor:pointer; }
+  .cards-pool { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--space-sm); }
+  .data-card { min-width:0; min-height:7rem; display:flex; flex-direction:column; align-items:center; justify-content:center; overflow-wrap:anywhere; word-break:break-word; white-space:normal; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); padding:var(--space-sm) var(--space-md); background:var(--color-surface); color:var(--color-ink); font-size:var(--text-base); line-height:1.5; cursor:pointer; text-align:center; transition:transform var(--dur-micro) var(--ease-out),border-color var(--dur-micro) var(--ease-out); }
+  .data-card:hover { transform:translateY(-2px); border-color:var(--color-accent); }
   .data-card:active { transform:scale(.95); }
-  .data-card.fed { background:#FFE8D6; border-color:#FF7A3D; opacity:.9; }
-  .data-card .ico { font-size:26px; display:block; margin-bottom:4px; }
-  .feed-actions { display:flex; gap:10px; justify-content:center; margin-top:12px; }
-  .btn-secondary { background:#fff; border:2px solid #FFD0B0; color:#C78B62; border-radius:16px; padding:10px 20px; font-size:15px; cursor:pointer; }
+  .data-card[draggable="true"] { cursor:grab; touch-action:none; }
+  .data-card.dragging { opacity:.4; transform:scale(.96); }
+  .card-drag-ghost { position:fixed; z-index:calc(var(--z-modal) + 1); pointer-events:none; opacity:.92; transform:translate(-50%,-50%) rotate(2deg); box-shadow:0 var(--space-sm) var(--space-xl) var(--color-shadow); }
+  .data-card.fed { border-color:var(--color-accent); background:var(--color-accent-soft); opacity:.9; }
+  .data-card .ico { display:block; margin-bottom:var(--space-2xs); font-size:var(--text-lg); }
+  .feed-actions { display:flex; gap:var(--space-xs); justify-content:center; margin-top:var(--space-sm); }
+  .btn-secondary { border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-md); background:var(--color-surface); color:var(--color-ink-2); font-size:var(--text-sm); cursor:pointer; }
 
-  /* ===== 橙橙吃东西动画 ===== */
-  .buddy.eating img { animation:chomp .4s 3; }
+  .buddy.eating img { animation:chomp var(--dur-long) 3 var(--ease-in-out); }
   @keyframes chomp { 0%,100%{transform:scale(1)} 50%{transform:scale(1.1,.9)} }
-  .buddy.yuck img { animation:shake .4s 2; filter:hue-rotate(90deg) saturate(.6); }
+  .buddy.yuck img { animation:shake var(--dur-long) 2 var(--ease-in-out); filter:saturate(.55); }
   @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }
-  .buddy.yummy img { animation:happy .5s 2; }
-  @keyframes happy { 0%,100%{transform:translateY(0) scale(1)} 50%{transform:translateY(-12px) scale(1.05)} }
-  /* 卡片飞入动画 */
+  .buddy.yummy img { animation:happy var(--dur-long) 2 var(--ease-in-out); }
+  @keyframes happy { 0%,100%{transform:translateY(0) scale(1)} 50%{transform:translateY(-8px) scale(1.03)} }
   @keyframes flyIn { from{transform:scale(.3) translateY(30px);opacity:0} to{transform:scale(1) translateY(0);opacity:1} }
-  .data-card.fed { animation:flyIn .3s; }
+  .data-card.fed { animation:flyIn var(--dur-short) var(--ease-out); }
 
-  /* 输入区 */
-  .input-area { align-self:center; width:calc(100% - 32px); max-width:760px; margin:0 auto 18px; padding:10px; display:grid; grid-template-columns:74px minmax(0,1fr); grid-template-rows:auto auto; gap:8px 12px; align-items:center; background:rgba(255,255,255,.58); border:1px solid rgba(255,255,255,.9); border-radius:22px; box-shadow:0 10px 30px rgba(230,120,50,.12); }
-  .text-entry { min-width:0; display:flex; gap:10px; }
-  .input-area input { min-width:0; flex:1; border:none; outline:none; background:rgba(255,255,255,.96); border-radius:28px; padding:18px 26px; font-size:21px; color:#5A3A28; box-shadow:0 4px 16px rgba(230,120,50,.15); }
-  .input-area input::placeholder { color:#C7A08A; }
-  .send-btn { width:62px; height:62px; border:none; border-radius:50%; background:linear-gradient(135deg,#FF9A56,#FF7A3D); color:#fff; font-size:26px; cursor:pointer; box-shadow:0 6px 20px rgba(255,122,61,.4); flex-shrink:0; }
+  .input-area { align-self:center; width:min(calc(100% - var(--space-xl)),54rem); margin:0 auto max(var(--space-md),env(safe-area-inset-bottom)); padding:var(--space-xs); display:grid; grid-template-columns:3.75rem minmax(0,1fr); grid-template-rows:auto auto; gap:var(--space-xs) var(--space-sm); align-items:center; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); box-shadow:0 var(--space-xs) var(--space-lg) var(--color-shadow); }
+  .text-entry { min-width:0; display:flex; gap:var(--space-xs); }
+  .input-area input { min-width:0; min-height:3rem; flex:1; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); outline:2px solid transparent; padding:var(--space-sm) var(--space-md); background:var(--color-paper); color:var(--color-ink); font-size:var(--text-md); user-select:text; }
+  .input-area input::placeholder { color:var(--color-muted); }
+  .send-btn { width:3rem; height:3rem; flex-shrink:0; border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-control); background:var(--color-accent); color:var(--color-accent-ink); font-size:var(--text-lg); cursor:pointer; transition:transform var(--dur-micro) var(--ease-out); }
   .send-btn:active { transform:scale(.92); }
-  .mic-btn { grid-row:1 / span 2; width:74px; height:74px; border:0; border-radius:50%; background:#287A63; color:#fff; font-size:31px; cursor:pointer; touch-action:none; user-select:none; box-shadow:0 7px 18px rgba(35,112,89,.3); transition:transform .15s,background .15s; }
-  .mic-btn:active,.mic-btn.recording { transform:scale(.94); background:#C64535; animation:voicePulse 1s infinite; }
+  .mic-btn { grid-row:1 / span 2; width:3.75rem; height:3.75rem; border:0; border-radius:var(--radius-round); background:var(--color-secondary); color:var(--color-accent-ink); font-size:var(--text-xl); cursor:pointer; touch-action:none; user-select:none; transition:transform var(--dur-micro) var(--ease-out),opacity var(--dur-micro) var(--ease-out); }
+  .mic-btn:active,.mic-btn.recording { transform:scale(.94); background:var(--color-recording); color:var(--color-ink); animation:voicePulse 1s infinite var(--ease-in-out); }
   .mic-btn:disabled { opacity:.55; cursor:default; animation:none; }
-  @keyframes voicePulse { 50%{box-shadow:0 0 0 10px rgba(198,69,53,.16)} }
-  .voice-meta { min-width:0; min-height:24px; display:flex; align-items:center; gap:8px; padding:0 8px; color:#76523E; font-size:14px; line-height:1.35; }
+  @keyframes voicePulse { 50%{transform:scale(.88)} }
+  .voice-meta { min-width:0; min-height:1.5rem; display:flex; align-items:center; gap:var(--space-xs); padding-inline:var(--space-xs); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); line-height:1.35; }
   .voice-status { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .replay-btn { width:30px; height:30px; border:0; border-radius:50%; background:#FFF0E5; color:#694735; cursor:pointer; font-size:16px; flex:0 0 30px; }
+  .replay-btn { width:1.875rem; height:1.875rem; flex:0 0 1.875rem; border:0; border-radius:var(--radius-round); background:var(--color-paper-2); color:var(--color-ink); cursor:pointer; font-size:var(--text-base); }
   .replay-btn[hidden] { display:none; }
   .input-area audio { display:none; }
   .feed-btn:disabled { opacity:.55; cursor:default; }
-
+  .ui-btn:disabled,.choice:disabled,.data-card:disabled,.send-btn:disabled { opacity:.5; cursor:not-allowed; transform:none; }
   body.quest-mode .stage { justify-content:flex-start; }
-  body.quest-mode .companion-row { grid-template-columns:150px minmax(300px,560px); }
-  body.quest-mode .buddy img { width:150px; height:150px; border-width:4px; }
-  body.quest-mode .choices { max-width:1120px; }
-  body.quest-mode .choices > .choice { width:min(100%,640px); align-self:center; }
+  body.quest-mode .companion-row { grid-template-columns:9rem minmax(18rem,1fr); }
+  body.quest-mode .buddy img { width:9rem; }
+  body.quest-mode .choices { max-width:64rem; margin-inline-start:0; }
+  body.quest-mode .choices > .choice { width:min(100%,44rem); align-self:end; }
   body.quest-mode .tap-hint { display:none; }
 
   @media (max-width:600px), (max-height:760px) {
-    .identity-shell { align-items:flex-start; padding:14px 10px; }
-    .identity-card { border-radius:18px; padding:20px 16px; }
-    .identity-brand { margin-bottom:18px; }
-    .identity-brand h1 { font-size:22px; }
+    .identity-shell { align-items:flex-start; padding:var(--space-sm) var(--space-xs); }
+    .identity-card { padding:var(--space-lg) var(--space-md); }
+    .identity-brand { margin-bottom:var(--space-lg); }
     .form-row, .dashboard-grid { grid-template-columns:1fr; }
-    .avatar-editor { grid-template-columns:74px minmax(0,1fr); padding:12px; }
-    .avatar-preview { width:68px; height:68px; }
-    .dashboard-section + .dashboard-section { border-left:0; border-top:1px solid #F0D7C6; padding:20px 0 0; }
+    .avatar-editor { grid-template-columns:4.5rem minmax(0,1fr); padding:var(--space-sm); }
+    .avatar-preview { width:4.25rem; height:4.25rem; }
+    .dashboard-section + .dashboard-section { border-inline-start:0; border-block-start:var(--rule-hairline) solid var(--color-rule); padding:var(--space-lg) 0 0; }
     .profile-grid { grid-template-columns:1fr; }
-    .profile-bar { top:7px; right:8px; max-width:calc(100% - 16px); }
-    .profile-bar-name { max-width:90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .stage { justify-content:flex-start; padding:72px 12px 18px; }
-    .companion-row, body.quest-mode .companion-row { grid-template-columns:112px minmax(0,1fr); gap:14px; }
-    .buddy img, body.quest-mode .buddy img { width:112px; height:112px; border-width:4px; }
-    .bubble { width:100%; min-width:0; padding:14px 42px 30px 15px; border-radius:18px; font-size:17px; }
-    .bubble::after { border-width:11px; }
-    .choices { gap:9px; margin-top:14px; padding-bottom:12px; }
-    .choice { padding:13px 16px; border-width:2px; border-radius:15px; font-size:18px; }
-    .feed-area { margin-top:8px; }
-    .cards-pool { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
-    .data-card { min-height:104px; padding:11px 10px; font-size:15px; }
-    .feed-zone .feed-btn { width:100%; padding:12px 16px; font-size:17px; }
-    .tap-hint { margin-top:8px; padding-bottom:4px; }
-    .input-area { width:calc(100% - 20px); margin-bottom:10px; padding:7px; grid-template-columns:64px minmax(0,1fr); gap:6px 8px; }
-    .input-area input { min-width:0; padding:14px 16px; font-size:18px; }
-    .send-btn { width:52px; height:52px; font-size:22px; }
-    .mic-btn { width:64px; height:64px; font-size:27px; }
-    .voice-meta { padding:0 4px; font-size:13px; }
+    .app-header { height:4rem; padding-inline:var(--space-sm); }
+    .app-status { display:none; }
+    .profile-bar { top:var(--space-xs); right:var(--space-xs); max-width:calc(100% - var(--space-md)); height:3rem; }
+    .profile-bar-name { max-width:5.5rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .stage { justify-content:flex-start; padding:var(--space-app-header) var(--space-sm) var(--space-md); }
+    .companion-row, body.quest-mode .companion-row { grid-template-columns:5.75rem minmax(0,1fr); gap:var(--space-sm); }
+    .buddy img, body.quest-mode .buddy img { width:5.75rem; }
+    .bubble { width:100%; min-width:0; padding:var(--space-sm); padding-block-end:var(--space-xl); font-size:var(--text-base); }
+    .bubble::before { margin-bottom:var(--space-xs); }
+    .bubble-audio-controls { inset-inline-end:var(--space-xs); inset-block-end:var(--space-xs); }
+    .choices, .tap-hint { margin-inline-start:0; }
+    .choices { gap:var(--space-xs); margin-top:var(--space-sm); padding-bottom:var(--space-sm); }
+    .choice { min-height:3rem; padding:var(--space-sm); font-size:var(--text-base); }
+    .feed-area { margin-top:var(--space-xs); }
+    .cards-pool { grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-xs); }
+    .data-card { min-height:6.5rem; padding:var(--space-xs); font-size:var(--text-sm); }
+    .feed-zone .feed-btn { width:100%; padding:var(--space-sm); font-size:var(--text-base); }
+    .tap-hint { margin-top:var(--space-xs); padding-bottom:var(--space-2xs); }
+    .input-area { width:calc(100% - var(--space-md)); margin-bottom:max(var(--space-xs),env(safe-area-inset-bottom)); padding:var(--space-xs); grid-template-columns:3.25rem minmax(0,1fr); gap:var(--space-xs); }
+    .input-area input { min-width:0; padding:var(--space-sm); font-size:var(--text-base); }
+    .send-btn { width:2.75rem; height:2.75rem; font-size:var(--text-md); }
+    .mic-btn { width:3.25rem; height:3.25rem; font-size:var(--text-lg); }
+    .voice-meta { padding:0 var(--space-2xs); font-size:0.6875rem; }
   }
-
   @media (max-width:340px) {
-    .companion-row, body.quest-mode .companion-row { grid-template-columns:88px minmax(0,1fr); gap:10px; }
-    .buddy img, body.quest-mode .buddy img { width:88px; height:88px; }
+    .app-brand { font-size:var(--text-md); }
+    .profile-bar-name { display:none; }
+    .companion-row, body.quest-mode .companion-row { grid-template-columns:4.75rem minmax(0,1fr); gap:var(--space-xs); }
+    .buddy img, body.quest-mode .buddy img { width:4.75rem; }
     .cards-pool { grid-template-columns:1fr; }
   }
-
+  @media (hover:hover) and (pointer:fine) {
+    .buddy:hover,.profile-bar button:hover,.bubble-audio-controls button:hover,.replay-btn:hover,.feed-btn:hover,.report-btn:hover,.send-btn:hover,.btn-secondary:hover { transform:translateY(-1px); }
+  }
+  .bubble-audio-controls button:active,.replay-btn:active,.feed-btn:active,.btn-secondary:active { transform:translateY(0); }
   @media (prefers-reduced-motion:reduce) {
-    *,*::before,*::after { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
+    *,*::before,*::after { animation-duration:150ms !important; animation-iteration-count:1 !important; transition-duration:150ms !important; }
   }
 </style>
 </head>
@@ -226,6 +254,10 @@
     <p class="identity-lead">请稍等一下。</p>
   </section>
 </main>
+<header class="app-header" aria-label="橙橙应用栏">
+  <div class="app-brand"><span class="app-brand-mark">C</span><span>橙橙</span></div>
+  <div class="app-status">AI 小伙伴已连接</div>
+</header>
 <div class="profile-bar" id="profileBar">
   <span id="profileAvatar">🙂</span><span class="profile-bar-name" id="profileName"></span>
   <button type="button" onclick="switchProfile()" title="切换使用者" aria-label="切换使用者">↔</button>
@@ -233,9 +265,9 @@
 <div class="stage" id="stage">
   <div class="companion-row">
   <div class="bubble" id="bubble"></div>
-  <div class="buddy" id="buddy" onclick="poke()">
+  <button class="buddy" id="buddy" type="button" onclick="poke()" aria-label="和橙橙互动">
     <img src="data:image/jpeg;base64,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UUAFFFFABRRRQAGkpTSUAA6UUDpRQAtFFFABRRRQAUUUGgBKSg01zhTSbsrgMds5Haq7dKkZqjJrzas7s3irDc0UGq82oWsH350H45rmlNR+Jmii3sTOMiqcz/Z2BOAp4psetWM8nlpcLvPQEEZpblTMhApRnGSvF3NVBxdpKxKrZqRcZqraMWjXPUcVbTg00J6ClPSm7SKlopk3IiueopPL9qmIpAKAuReUPSgoPQVKRTSKQ0yIjHakNOK80gB6mgoTFFBooAKbingU1hSC43AqKU45p7tioZG3CgpFeWYIpJ/CmRRvMwL9OwqNl3yhSenP1rShVVQdKDVvlRJFGF7VOtVJbyC34kkAPp1NNj1eyY489QfcEVDqwTs2jPkk1exfpM4PSmxypKu5HVx6g5px6VonfVGdiRHKkEVfjcSIGHeswEirVlJnKfjXZhqlnyswqx0uWxSikpa9A5xaKKKACiiigAooooAQ0UGigAHSigdKKAFooooAKKKKACkNLSUAJVe6k2kLn3qxWfqDBZl91rDEO0NC6auw8wVnX+sxWpMUWJJensv1qp4g1f8As+ERRtiaUHkfwjua561mXAJ7V83jca4PkhuexhsFzx9pLY2Zbme55llJH90cD8qo3AwTSteJjjNV5Zwx5IFeLObk7t3O+lScdkQi1TduYn6CtOPWpYkVPM4UYywyayzcoc8jFZ97doQQZtn0NEKkofC7HS8OqukkdIniy3tpgLjaVJwWUYxXUxMkkayIQysMgjuK8Ru5wJwN5dWOMmvWvC7OPD1l5md3l9/TJx+levgK85txm7nDmeChRjGcepr0UinIpTwK9M8UQ0UmaWgYlBooNA0NPWmnpTjSUihhGaQjFPprj0oC4tMcYpN3akd+KBkUlQv1qYnNRsMnFSy0Zd3cLBchgckDBWo21qXokage5zWJLqqvfz26xyySRt85UcKT2zmrEMik5rwquNquTSdkezHCRUU5K5JLcSyzFpCcmmFuvNLK696rSXCKpribu7s6YR0skKbySA74JXRx3U4rT0rxntlEGo42k4EwHT6j+tcvPdDkCqE8nNb0a86TvFm0sDCrG00exq6uoZWDKRkEHIIqW1bEoPvivPfBfiJ4Z10y4cmJziIn+BvT6GvQLXl1A9a+iwldVbSifNYzDSoScJGpS0lLXvHkiiigUUwCiiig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" alt="橙橙">
-  </div>
+  </button>
   </div>
   <div class="choices" id="choices"></div>
   <div class="tap-hint">点一点我，或跟我说话 👇</div>
@@ -248,6 +280,7 @@
   </div>
   <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">按住话筒说话，松开就发送</span></div>
   <audio id="replyAudio" preload="none"></audio>
+  <audio id="cardAudio" preload="none"></audio>
 </div>
 
 <script>
@@ -259,6 +292,7 @@ const inputArea = document.querySelector('.input-area');
 const micButton = document.getElementById('micButton');
 const voiceStatus = document.getElementById('voiceStatus');
 const replyAudio = document.getElementById('replyAudio');
+const cardAudio = document.getElementById('cardAudio');
 const identityShell = document.getElementById('identityShell');
 const identityCard = document.getElementById('identityCard');
 const profileName = document.getElementById('profileName');
@@ -285,6 +319,8 @@ let replyAudioUrl = null;
 let audioPlaybackActive = false;
 let speechRequestId = 0;
 let currentReplyText = '';
+let cardAudioUrl = null;
+let cardSpeechRequestId = 0;
 const MAX_AVATAR_IMAGE_BYTES = 500 * 1024;
 const AVATAR_IMAGE_TYPES = Object.freeze(['image/jpeg','image/png','image/webp','image/gif']);
 const MEMORY_CATEGORY_LABELS = Object.freeze({
@@ -325,6 +361,8 @@ let questCards = [];
 let fedCards = [];
 let feedRound = 1;
 let questBusy = false;
+let cardDragState = null;
+let cardClickBlockedUntil = 0;
 const REFLECTION_CHOICES = [
   {code:'incomplete', text:'线索不够/不全'},
   {code:'irrelevant', text:'混进了没用的线索'},
@@ -780,6 +818,7 @@ function say(text, opts={}){
     pause.setAttribute('aria-label','暂停橙橙语音');
     pause.title='暂停橙橙语音';
     pause.textContent='⏸';
+    pause.disabled=true;
     pause.onclick=()=>toggleReplyPause(pause);
     controls.append(pause);
     bubble.appendChild(controls);
@@ -793,10 +832,24 @@ function say(text, opts={}){
   clearTimeout(window._hide);
   window._hide = setTimeout(()=>bubble.classList.remove('show'), Math.max(4000, text.length*130));
 }
+
+function speechTextFromHtml(value){
+  const holder=document.createElement('div');
+  holder.innerHTML=String(value||'');
+  holder.querySelectorAll('br').forEach(br=>br.replaceWith('。'));
+  return String(holder.textContent||'').replace(/\s+/g,' ').trim();
+}
+
+function sayQuest(text,opts={}){
+  const speechText=String(opts.voiceText||speechTextFromHtml(text)).trim();
+  say(text,{...opts,voiceText:speechText});
+  if(speechText) playReplySpeech(speechText);
+}
 function renderChoices(list){
   choicesEl.innerHTML='';
   list.forEach(c=>{
-    const b=document.createElement('div');
+    const b=document.createElement('button');
+    b.type='button';
     b.className='choice'+(c.primary?' primary':'');
     b.innerHTML=c.text;
     b.onclick=()=>c.fn();
@@ -883,6 +936,16 @@ function stopReplyAudio(clearSource=true){
   }
 }
 
+function stopCardAudio(clearSource=true){
+  cardSpeechRequestId+=1;
+  cardAudio.pause();
+  if(clearSource){
+    cardAudio.removeAttribute('src');
+    cardAudio.load();
+    if(cardAudioUrl){ URL.revokeObjectURL(cardAudioUrl); cardAudioUrl=null; }
+  }
+}
+
 function voiceErrorMessage(error){
   const code=String(error&&error.message||error||'');
   if(code==='no-speech') return '我刚才没听清，再按住话筒说一次吧';
@@ -893,6 +956,15 @@ function voiceErrorMessage(error){
   if(code==='network') return '语音识别网络暂时不顺，可以再试一次';
   if(code==='speech-recognition-unsupported') return '这个浏览器暂时不能听写，可以先打字';
   return '我没能听到这句话，再试一次吧';
+}
+
+function normalizeRecognitionText(value){
+  let text=String(value||'').replace(/橙\s+橙/g,'橙橙');
+  text=text.replace(
+    /(^|[\s，,。.!！？?、])(常常|程程|成成|晨晨|承承|诚诚|橙城)(?=你|我|能|可|帮|陪|今天|为什么|怎么|在|会|想|要|给|听|看|告诉|记得|好|呀|啊|[\s，,。.!！？?、]|$)/g,
+    '$1橙橙'
+  );
+  return text.replace(/([跟和叫找问对])(常常|程程|成成|晨晨|承承|诚诚|橙城)/g,'$1橙橙');
 }
 
 async function beginVoiceRecording(event){
@@ -918,6 +990,10 @@ async function beginVoiceRecording(event){
   recognition.continuous=true;
   recognition.interimResults=true;
   recognition.maxAlternatives=1;
+  const RecognitionPhrase=window.SpeechRecognitionPhrase;
+  if(RecognitionPhrase&&'phrases' in recognition){
+    try { recognition.phrases=[new RecognitionPhrase('橙橙',10)]; } catch (_error) {}
+  }
   recognition.onstart=()=>{
     if(voiceRecognition!==recognition) return;
     micButton.classList.add('recording');
@@ -929,7 +1005,7 @@ async function beginVoiceRecording(event){
     let interim='';
     for(let index=resultEvent.resultIndex;index<resultEvent.results.length;index++){
       const result=resultEvent.results[index];
-      const text=String(result[0]&&result[0].transcript||'');
+      const text=normalizeRecognitionText(result[0]&&result[0].transcript||'');
       if(result.isFinal) voiceTranscript+=text;
       else interim+=text;
     }
@@ -977,7 +1053,7 @@ async function finishVoiceRecognition(recognition){
     voiceInterimTranscript='';
     return;
   }
-  const transcript=`${voiceTranscript}${voiceInterimTranscript}`.trim();
+  const transcript=normalizeRecognitionText(`${voiceTranscript}${voiceInterimTranscript}`).trim();
   voiceTranscript='';
   voiceInterimTranscript='';
   if(!voiceShouldSend){
@@ -1013,6 +1089,7 @@ async function stopVoiceRecording(sendAudio=true){
 }
 
 async function playReplySpeech(text){
+  stopCardAudio();
   stopReplyAudio();
   const requestId=speechRequestId;
   setVoiceStatus('橙橙正在准备声音…');
@@ -1028,15 +1105,38 @@ async function playReplySpeech(text){
     if(requestId!==speechRequestId) return;
     replyAudioUrl=URL.createObjectURL(audioBlob);
     replyAudio.src=replyAudioUrl;
+    const button=bubble.querySelector('.bubble-audio-controls button');
+    if(button) button.disabled=false;
     try{
       await replyAudio.play();
       setVoiceStatus('橙橙正在说话');
     }catch (_error){
-      setVoiceStatus('点一下小喇叭，就能听橙橙说话');
+      if(button){ button.textContent='▶'; button.setAttribute('aria-label','播放橙橙语音'); button.title='播放橙橙语音'; }
+      setVoiceStatus('点一下播放按钮，就能听橙橙说话');
     }
   }catch(_error){
     setVoiceStatus('这次声音没连上，文字还在这里');
   }
+}
+
+async function playCardSpeech(text){
+  stopCardAudio();
+  speechRequestId+=1;
+  replyAudio.pause();
+  const requestId=cardSpeechRequestId;
+  setVoiceStatus('正在朗读卡片…');
+  try{
+    const response=await fetch('/api/speech/synthesize',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text}),
+    });
+    if(!response.ok) throw new Error('speech_service_unavailable');
+    const audioBlob=await response.blob();
+    if(requestId!==cardSpeechRequestId) return;
+    cardAudioUrl=URL.createObjectURL(audioBlob);
+    cardAudio.src=cardAudioUrl;
+    await cardAudio.play();
+    setVoiceStatus('正在朗读卡片');
+  }catch (_error){ setVoiceStatus('这张卡片暂时读不出来'); }
 }
 
 function toggleReplyPause(button){
@@ -1091,7 +1191,7 @@ function startQuest(){
   inQuest = true;
   document.body.classList.add('quest-mode');
   setInputVisible(false);
-  say('今天想和我一起解决哪个真实世界的问题？', {keep:true, choices:
+  sayQuest('今天想和我一起解决哪个真实世界的问题？', {keep:true, choices:
     QUEST_CATALOG.map((quest, index)=>({
       text:`${quest.icon} ${quest.name}`,
       primary:index===0,
@@ -1104,7 +1204,7 @@ async function designQuest(quest){
   if(questBusy) return;
   questBusy = true;
   choicesEl.innerHTML = '';
-  say(`好！我正在为「${quest.name}」准备这次的线索卡片……`, {keep:true});
+  sayQuest(`好！我正在为「${quest.name}」准备这次的线索卡片……`, {keep:true});
   try{
     const data = await postJson('/quest/design', {session:SID, quest_id:quest.id});
     if(!Array.isArray(data.cards) || data.cards.length===0){
@@ -1126,7 +1226,7 @@ async function designQuest(quest){
     questCards = cards;
     fedCards = [];
     feedRound = 1;
-    say(`${textHtml(data.opening || '准备好了吗？我们一起出发！')}<br><br><b>把觉得有用的线索卡片，点一下就喂给我吧！👇</b>`, {keep:true});
+    sayQuest(`${textHtml(data.opening || '准备好了吗？我们一起出发！')}<br><br><b>点卡片听内容，再把有用的卡片拖到投喂区。👇</b>`, {keep:true});
     renderFeedArea();
   }catch(error){
     resetQuestState();
@@ -1147,7 +1247,7 @@ function renderFeedArea(){
   wrap.className='feed-area';
   wrap.innerHTML = `
     <div class="feed-zone" id="feedZone">
-      ${fedCards.length===0? '<span class="hint">👇 点下面的卡片，喂到这里给我</span>' : ''}
+      ${fedCards.length===0? '<span class="hint">把卡片拖到这里喂给橙橙</span>' : ''}
     </div>
     <div class="cards-pool" id="cardsPool"></div>
   `;
@@ -1155,10 +1255,24 @@ function renderFeedArea(){
 
   const zone = wrap.querySelector('#feedZone');
   const pool = wrap.querySelector('#cardsPool');
+  zone.addEventListener('dragover',event=>{
+    event.preventDefault();
+    if(event.dataTransfer) event.dataTransfer.dropEffect='move';
+    zone.classList.add('drag-over');
+  });
+  zone.addEventListener('dragleave',event=>{
+    if(!zone.contains(event.relatedTarget)) zone.classList.remove('drag-over');
+  });
+  zone.addEventListener('drop',event=>{
+    event.preventDefault();
+    zone.classList.remove('drag-over');
+    feedQuestCard(event.dataTransfer&&event.dataTransfer.getData('text/plain'));
+  });
 
   // 已喂的卡片显示在喂食区
   fedCards.forEach(c=>{
-    const el=document.createElement('div');
+    const el=document.createElement('button');
+    el.type='button';
     el.className='data-card fed';
     const icon=document.createElement('span');
     icon.className='ico'; icon.textContent=c.icon;
@@ -1180,22 +1294,100 @@ function renderFeedArea(){
 
   // 卡片池（还没喂的）
   questCards.filter(c=>!fedCards.some(f=>f.card_id===c.card_id)).forEach(c=>{
-    const el=document.createElement('div');
+    const el=document.createElement('button');
+    el.type='button';
     el.className='data-card';
+    el.draggable=true;
+    el.dataset.cardId=c.card_id;
+    el.setAttribute('aria-label',`朗读卡片：${c.text}`);
     const icon=document.createElement('span');
     icon.className='ico'; icon.textContent=c.icon;
     el.append(icon, document.createTextNode(c.text));
-    el.onclick=()=>{ fedCards.push(c); renderFeedArea(); };
+    el.onclick=()=>{
+      if(Date.now()<cardClickBlockedUntil) return;
+      playCardSpeech(c.text);
+    };
+    el.addEventListener('dragstart',event=>{
+      el.classList.add('dragging');
+      if(event.dataTransfer){
+        event.dataTransfer.effectAllowed='move';
+        event.dataTransfer.setData('text/plain',c.card_id);
+      }
+    });
+    el.addEventListener('dragend',()=>{
+      el.classList.remove('dragging');
+      zone.classList.remove('drag-over');
+      cardClickBlockedUntil=Date.now()+300;
+    });
+    el.addEventListener('pointerdown',event=>beginTouchCardDrag(event,c,el,zone));
     pool.appendChild(el);
   });
 }
+
+function feedQuestCard(cardId){
+  const card=questCards.find(item=>item.card_id===String(cardId||''));
+  if(!card||fedCards.some(item=>item.card_id===card.card_id)) return;
+  fedCards.push(card);
+  renderFeedArea();
+}
+
+function pointInsideElement(x,y,element){
+  const rect=element.getBoundingClientRect();
+  return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;
+}
+
+function beginTouchCardDrag(event,card,source,zone){
+  if(event.pointerType==='mouse') return;
+  cardDragState={pointerId:event.pointerId,startX:event.clientX,startY:event.clientY,card,source,zone,ghost:null,dragging:false};
+  source.setPointerCapture(event.pointerId);
+  source.addEventListener('pointermove',moveTouchCardDrag);
+  source.addEventListener('pointerup',endTouchCardDrag,{once:true});
+  source.addEventListener('pointercancel',cancelTouchCardDrag,{once:true});
+}
+
+function moveTouchCardDrag(event){
+  const state=cardDragState;
+  if(!state||state.pointerId!==event.pointerId) return;
+  if(!state.dragging&&Math.hypot(event.clientX-state.startX,event.clientY-state.startY)<8) return;
+  event.preventDefault();
+  if(!state.dragging){
+    state.dragging=true;
+    state.source.classList.add('dragging');
+    state.ghost=state.source.cloneNode(true);
+    state.ghost.classList.remove('dragging');
+    state.ghost.classList.add('card-drag-ghost');
+    state.ghost.style.width=`${state.source.getBoundingClientRect().width}px`;
+    document.body.appendChild(state.ghost);
+  }
+  state.ghost.style.left=`${event.clientX}px`;
+  state.ghost.style.top=`${event.clientY}px`;
+  state.zone.classList.toggle('drag-over',pointInsideElement(event.clientX,event.clientY,state.zone));
+}
+
+function finishTouchCardDrag(event,feed){
+  const state=cardDragState;
+  if(!state||state.pointerId!==event.pointerId) return;
+  state.source.removeEventListener('pointermove',moveTouchCardDrag);
+  state.source.classList.remove('dragging');
+  state.zone.classList.remove('drag-over');
+  if(state.ghost) state.ghost.remove();
+  if(state.dragging){
+    event.preventDefault();
+    cardClickBlockedUntil=Date.now()+300;
+    if(feed&&pointInsideElement(event.clientX,event.clientY,state.zone)) feedQuestCard(state.card.card_id);
+  }
+  cardDragState=null;
+}
+
+function endTouchCardDrag(event){ finishTouchCardDrag(event,true); }
+function cancelTouchCardDrag(event){ finishTouchCardDrag(event,false); }
 
 async function feedAndPredict(){
   if(fedCards.length===0 || questBusy || !activeQuest) return;
   questBusy = true;
   // 橙橙吃东西的动画
   buddy.classList.add('eating');
-  say('啊呜啊呜……让我嚼一嚼这些线索！', {keep:true});
+  sayQuest('啊呜啊呜……让我嚼一嚼这些线索！', {keep:true});
   setTimeout(()=>buddy.classList.remove('eating'), 1300);
   await new Promise(r=>setTimeout(r,1300));
   window._lastFedCardIds = fedCards.map(c=>c.card_id);
@@ -1208,7 +1400,7 @@ async function feedAndPredict(){
     });
     window._lastPrediction = d.reply;
     // 把"结果靠不靠谱"的判断留给孩子
-    say(textHtml(d.reply) + '<br><br><b>你觉得我这次猜得怎么样？靠谱吗？</b>', {keep:true, choices:[
+    sayQuest(textHtml(d.reply) + '<br><br><b>你觉得我这次猜得怎么样？靠谱吗？</b>', {keep:true, choices:[
       {text:'👍 我觉得靠谱！', fn:()=>kidJudges(true, d.reply)},
       {text:'🤔 好像不太对…', fn:()=>kidJudges(false, d.reply)}
     ]});
@@ -1225,7 +1417,7 @@ async function feedAndPredict(){
 function retryFeed(message, reset=false){
   feedRound++;
   if(reset) fedCards=[];
-  say(message, {keep:true});
+  sayQuest(message, {keep:true});
   renderFeedArea();
 }
 
@@ -1244,7 +1436,7 @@ async function kidJudges(thinksGood, lastReply){
     if(thinksGood){
       shouldApply=true;
     } else {
-      say('哇，你停下来检查了我的预测！<b>这是你自己做出的判断</b>。换一些线索，再喂我一次看看吧。', {keep:true, choices:[
+      sayQuest('哇，你停下来检查了我的预测！<b>这是你自己做出的判断</b>。换一些线索，再喂我一次看看吧。', {keep:true, choices:[
         {text:'🔄 我重新喂你', primary:true, fn:()=>retryFeed('好，这次重新看看哪些线索真的能帮上忙！')}
       ]});
     }
@@ -1263,7 +1455,7 @@ async function applyToReality(prediction){
   if(questBusy) return;
   questBusy=true;
   const outcomeUi = currentOutcomeUi();
-  say(`${textHtml(outcomeUi.apply_intro)}<br><br>⏳ 过了一阵子……`, {keep:true});
+  sayQuest(`${textHtml(outcomeUi.apply_intro)}<br><br>⏳ 过了一阵子……`, {keep:true});
   try{
     const d = await postJson('/quest/apply', {
       session:SID,
@@ -1273,7 +1465,7 @@ async function applyToReality(prediction){
     });
     window._lastActualSolved = Boolean(d.solved);
     // 展示现实后果，让孩子判断"真的解决了吗"
-    say(textHtml(d.reply), {keep:true, choices:[
+    sayQuest(textHtml(d.reply), {keep:true, choices:[
       {text:textHtml(outcomeUi.solved_choice), fn:()=>realityOutcome(true, Boolean(d.solved))},
       {text:textHtml(outcomeUi.unsolved_choice), fn:()=>realityOutcome(false, Boolean(d.solved))}
     ]});
@@ -1300,7 +1492,7 @@ async function realityOutcome(kidSaysSolved, actuallySolved){
       judgment:kidSaysSolved ? 'solved' : 'unsolved',
     });
     if(actuallySolved && kidSaysSolved){
-      say(`<b>${textHtml(outcomeUi.success)}</b>`, {keep:true, choices:[
+      sayQuest(`<b>${textHtml(outcomeUi.success)}</b>`, {keep:true, choices:[
         {text:'📊 看我的探险报告', primary:true, fn:loadJourneyReport},
       ]});
     } else if(!actuallySolved){
@@ -1308,7 +1500,7 @@ async function realityOutcome(kidSaysSolved, actuallySolved){
       const praise = kidSaysSolved
         ? '现实里的结果提醒了我们：AI的结果会影响别人，最后仍然要靠人判断。'
         : '你能自己从现实后果里看出来，这特别棒！';
-      say(`<b>${textHtml(feedback)}</b><br><br>${textHtml(praise)}<br><br><b>你觉得这次问题可能出在哪？</b>`, {
+      sayQuest(`<b>${textHtml(feedback)}</b><br><br>${textHtml(praise)}<br><br><b>你觉得这次问题可能出在哪？</b>`, {
         keep:true,
         choices:REFLECTION_CHOICES.map(choice=>({
           text:textHtml(choice.text),
@@ -1316,7 +1508,7 @@ async function realityOutcome(kidSaysSolved, actuallySolved){
         })),
       });
     } else {
-      say(textHtml(outcomeUi.false_negative), {keep:true, choices:[
+      sayQuest(textHtml(outcomeUi.false_negative), {keep:true, choices:[
         {text:'📊 完成这次体验', primary:true, fn:loadJourneyReport},
       ]});
     }
@@ -1336,7 +1528,7 @@ async function submitReflection(choice){
   const outcomeUi = currentOutcomeUi();
   try{
     const data = await postJson('/quest/reflect', {session:SID, choice:choice});
-    say(`${textHtml(data.reply)}<br><br>接下来由你决定：再试一次，或者先完成这次体验。`, {keep:true, choices:[
+    sayQuest(`${textHtml(data.reply)}<br><br>接下来由你决定：再试一次，或者先完成这次体验。`, {keep:true, choices:[
       {text:'🔄 再试一次', primary:true, fn:()=>retryFeed(textHtml(outcomeUi.retry), true)},
       {text:'📊 完成这次体验', fn:loadJourneyReport},
     ]});
@@ -1379,7 +1571,7 @@ function showFeedReflect(lastReply){
       '我领悟到：判断给AI什么数据，要靠我们人——这是AI替代不了我们的地方'
     ]
   };
-  say(lastReply + '<br><br>🎉 我们成功预测了哪里容易积水！', {keep:true});
+  sayQuest(lastReply + '<br><br>🎉 我们成功预测了哪里容易积水！', {keep:true});
   inQuest=false; setInputVisible(true);
   setTimeout(()=>showReport(report), 2200);
 }
@@ -1397,7 +1589,7 @@ async function chooseOption(choiceText){
       document.body.classList.remove('quest-mode');
       setInputVisible(true);
       // 先显示收尾话，再弹出冒险报告
-      say(d.reply + '<br><br>' + (d.final||''), {keep:true});
+      sayQuest(d.reply + '<br><br>' + (d.final||''), {keep:true});
       setTimeout(()=>{ if(d.report) showReport(d.report); }, 1800);
     } else {
       renderQuestStep(d);
@@ -1454,7 +1646,17 @@ micButton.addEventListener('keydown',event=>{
 micButton.addEventListener('keyup',event=>{
   if(event.key===' '||event.key==='Enter'){ event.preventDefault(); stopVoiceRecording(true); }
 });
-replyAudio.addEventListener('play',()=>{ audioPlaybackActive=true; buddy.classList.add('talking'); });
+replyAudio.addEventListener('play',()=>{
+  audioPlaybackActive=true;
+  buddy.classList.add('talking');
+  const pause=bubble.querySelector('.bubble-audio-controls button');
+  if(pause){
+    pause.disabled=false;
+    pause.textContent='⏸';
+    pause.setAttribute('aria-label','暂停橙橙语音');
+    pause.title='暂停橙橙语音';
+  }
+});
 replyAudio.addEventListener('ended',()=>{
   audioPlaybackActive=false;
   buddy.classList.remove('talking');
@@ -1469,6 +1671,15 @@ replyAudio.addEventListener('pause',()=>{
     const pause=bubble.querySelector('.bubble-audio-controls button');
     if(pause){ pause.textContent='▶'; pause.setAttribute('aria-label','继续橙橙语音'); pause.title='继续橙橙语音'; }
   }
+});
+cardAudio.addEventListener('play',()=>{ audioPlaybackActive=true; buddy.classList.add('talking'); });
+cardAudio.addEventListener('ended',()=>{
+  audioPlaybackActive=false;
+  buddy.classList.remove('talking');
+  setVoiceStatus('卡片朗读完了');
+});
+cardAudio.addEventListener('pause',()=>{
+  if(!cardAudio.ended){ audioPlaybackActive=false; buddy.classList.remove('talking'); }
 });
 
 window.addEventListener('load',bootstrapIdentity);
