@@ -165,6 +165,26 @@
   .feed-actions { display:flex; gap:var(--space-xs); justify-content:center; margin-top:var(--space-sm); }
   .btn-secondary { border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-md); background:var(--color-surface); color:var(--color-ink-2); font-size:var(--text-sm); cursor:pointer; }
 
+  /* 积木：通用步骤容器 */
+  .step-block { width:min(100%,44rem); display:grid; gap:var(--space-sm); }
+  /* 积木：inquiry/debate/create 输入区 */
+  .quest-input-area { display:flex; gap:var(--space-xs); width:min(100%,44rem); }
+  .quest-input-area input { min-width:0; flex:1; min-height:3rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-sm) var(--space-md); background:var(--color-paper); color:var(--color-ink); font-size:var(--text-md); user-select:text; }
+  .quest-input-area input:focus { outline:2px solid var(--color-focus); outline-offset:2px; }
+  .quest-input-area button { min-height:3rem; border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-control); padding:var(--space-sm) var(--space-md); background:var(--color-accent-soft); color:var(--color-ink); font-weight:700; cursor:pointer; white-space:nowrap; }
+  .quest-input-area button:disabled { opacity:.5; cursor:not-allowed; }
+  /* 积木：sort 分区 */
+  .sort-area { width:min(100%,44rem); display:grid; gap:var(--space-sm); }
+  .sort-buckets { display:grid; grid-template-columns:repeat(auto-fit,minmax(8rem,1fr)); gap:var(--space-sm); }
+  .sort-bucket { min-height:6rem; border:var(--rule-hairline) dashed var(--color-rule); border-radius:var(--radius-card); padding:var(--space-sm); background:var(--color-paper); display:flex; flex-direction:column; gap:var(--space-xs); }
+  .sort-bucket.drop-active { border-color:var(--color-accent); background:var(--color-accent-soft); }
+  .sort-bucket .bucket-label { font-weight:700; color:var(--color-ink); font-size:var(--text-sm); }
+  .sort-item { min-height:2.5rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-sm); background:var(--color-surface); color:var(--color-ink); font-size:var(--text-sm); cursor:grab; touch-action:none; }
+  .sort-item.dragging { opacity:.4; }
+  /* 积木：create 对比区 */
+  .create-compare { width:min(100%,44rem); display:grid; gap:var(--space-sm); }
+  .create-ai-version { border-inline-start:var(--space-2xs) solid var(--color-accent); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper); line-height:1.55; }
+
   .buddy.eating img { animation:chomp var(--dur-long) 3 var(--ease-in-out); }
   @keyframes chomp { 0%,100%{transform:scale(1)} 50%{transform:scale(1.1,.9)} }
   .buddy.yuck img { animation:shake var(--dur-long) 2 var(--ease-in-out); filter:saturate(.55); }
@@ -364,6 +384,8 @@ let feedRound = 1;
 let questBusy = false;
 let cardDragState = null;
 let cardClickBlockedUntil = 0;
+let questSteps = [];
+let questStepIndex = 0;
 const REFLECTION_CHOICES = [
   {code:'incomplete', text:'线索不够/不全'},
   {code:'irrelevant', text:'混进了没用的线索'},
@@ -910,9 +932,13 @@ function resetQuestState(){
   fedCards = [];
   feedRound = 1;
   questBusy = false;
+  cardDragState = null;
+  cardClickBlockedUntil = 0;
   window._lastFedCardIds = [];
   window._lastPrediction = '';
   window._lastActualSolved = false;
+  questSteps = [];
+  questStepIndex = 0;
 }
 
 /* ============ 普通聊天 ============ */
@@ -1257,41 +1283,363 @@ async function designQuest(quest){
   if(questBusy) return;
   questBusy = true;
   choicesEl.innerHTML = '';
-  sayQuest(`好！我正在为「${quest.name}」准备这次的线索卡片……`, {keep:true});
+  sayQuest(`好！我正在为「${quest.name}」编排这次冒险……`, {keep:true});
   try{
     const data = await postJson('/quest/design', {session:SID, quest_id:quest.id});
-    if(!Array.isArray(data.cards) || data.cards.length===0){
-      throw new Error('这次没有生成可用的线索卡片');
-    }
-    const cards = data.cards.map(card=>({
-      card_id:String(card.card_id || ''),
-      text:String(card.text || ''),
-      icon:String(card.icon || '📎'),
-    }));
-    if(cards.some(card=>!card.card_id || !card.text)){
-      throw new Error('线索卡片格式不完整');
+    if(!data.step || !data.step.type){
+      throw new Error('这次冒险没有编排成功');
     }
     activeQuest = {
       id:data.quest || quest.id,
       theme:data.theme || quest.name,
       outcomeUi:normalizeOutcomeUi(data.outcome_ui),
     };
-    questCards = cards;
-    fedCards = [];
-    feedRound = 1;
-    sayQuest(`${textHtml(data.opening || '准备好了吗？我们一起出发！')}<br><br><b>点卡片听内容，再把有用的卡片拖到投喂区。👇</b>`, {keep:true});
-    renderFeedArea();
+    questStepIndex = data.step_index || 0;
+    sayQuest(textHtml(data.opening || '准备好了吗？我们一起出发！'), {keep:true});
+    await new Promise(r=>setTimeout(r,1500));
+    renderQuestStep(data.step);
   }catch(error){
     resetQuestState();
     inQuest = true;
-    say(`这次的冒险卡片没有准备好。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+    say(`这次的冒险没有准备好。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
       {text:'🔄 再试一次', primary:true, fn:()=>designQuest(quest)},
-      {text:'🗺️ 换一个任务', fn:startQuest},
+      {text:'⬅️ 回去选别的', fn:startQuest},
       {text:'🏠 回到主页', fn:home},
     ]});
   }finally{
     questBusy = false;
   }
+}
+
+function renderQuestStep(step){
+  if(!step || !step.type) return;
+  const handlers = {
+    narrate:renderNarrateStep,
+    cards:renderCardsStep,
+    inquiry:renderInquiryStep,
+    choice:renderChoiceStep,
+    debate:renderDebateStep,
+    sort:renderSortStep,
+    create:renderCreateStep,
+  };
+  const fn = handlers[step.type];
+  if(!fn){
+    sayQuest(`这个步骤类型我还不会玩：${textHtml(step.type)}`, {keep:true, choices:[
+      {text:'⏭️ 跳过', primary:true, fn:()=>advanceQuest({})},
+    ]});
+    return;
+  }
+  fn(step);
+}
+
+async function advanceQuest(payload){
+  if(questBusy) return;
+  questBusy = true;
+  choicesEl.innerHTML = '';
+  try{
+    const data = await postJson('/quest/step', {session:SID, action:'next', payload});
+    if(data.done){
+      await finishAdventure();
+    } else if(data.step){
+      questStepIndex = data.step_index;
+      renderQuestStep(data.step);
+    }
+  }catch(error){
+    say(`橙橙好像卡住了～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再试', primary:true, fn:()=>advanceQuest(payload)},
+      {text:'⬅️ 回去', fn:startQuest},
+    ]});
+  }finally{
+    questBusy = false;
+  }
+}
+
+async function finishAdventure(){
+  const outcomeUi = currentOutcomeUi();
+  sayQuest('🎉 我们走完了这次冒险！让我给你做一份探险报告……', {keep:true});
+  await new Promise(r=>setTimeout(r,1500));
+  try{
+    const report = await postJson('/quest/report', {session:SID});
+    inQuest=false;
+    document.body.classList.remove('quest-mode');
+    setInputVisible(true);
+    showReport(report);
+  }catch(error){
+    say(`报告还没准备好～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+      {text:'🔄 再试', primary:true, fn:()=>finishAdventure()},
+    ]});
+  }
+}
+
+function renderNarrateStep(step){
+  sayQuest(textHtml(step.text), {keep:true, choices:(step.choices||['继续']).map((text,i)=>({
+    text:textHtml(text),
+    primary:i===0,
+    fn:()=>advanceQuest({}),
+  }))});
+}
+
+function renderCardsStep(step){
+  questCards = (step.cards||[]).map(c=>({card_id:String(c.card_id||''), text:String(c.text||''), icon:String(c.icon||'📎')}));
+  fedCards = [];
+  feedRound = 1;
+  sayQuest(`${textHtml(step.prompt || '把这些线索喂给我吧！')}<br><br><b>点卡片听内容，再把有用的卡片拖到投喂区。👇</b>`, {keep:true});
+  renderFeedArea();
+}
+
+let inquiryTurnCount = 0;
+function renderInquiryStep(step){
+  inquiryTurnCount = 0;
+  renderInquiryTurn(step);
+}
+
+function renderInquiryTurn(step){
+  const promptText = step.reply
+    ? `<b>${textHtml(step.reply)}</b><br><br>还能继续问我！ (${inquiryTurnCount}/${step.max_turns})`
+    : textHtml(step.prompt);
+  sayQuest(promptText, {keep:true});
+  choicesEl.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'quest-input-area';
+  wrap.innerHTML = `<input type="text" placeholder="想问橙橙什么？" maxlength="500" /><button>提问</button>`;
+  choicesEl.appendChild(wrap);
+  const inp = wrap.querySelector('input');
+  const btn = wrap.querySelector('button');
+  const submit = async()=>{
+    const q = inp.value.trim();
+    if(!q) return;
+    inquiryTurnCount++;
+    btn.disabled = true; inp.disabled = true;
+    choicesEl.innerHTML = '';
+    sayQuest('让我想想……', {keep:true});
+    await new Promise(r=>setTimeout(r,800));
+    if(inquiryTurnCount >= step.max_turns){
+      await advanceQuest({text:q});
+    } else {
+      try{
+        const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:q}});
+        if(data.done){ await finishAdventure(); return; }
+        if(data.step && data.step.type==='inquiry' && data.step.reply){
+          renderInquiryTurn(data.step);
+        } else if(data.step){
+          renderQuestStep(data.step);
+        }
+      }catch(e){
+        say('橙橙好像卡住了～', {keep:true, choices:[
+          {text:'🔄 再试', primary:true, fn:()=>renderInquiryTurn(step)},
+        ]});
+      }
+    }
+  };
+  btn.onclick = submit;
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
+  inp.focus();
+}
+
+function renderChoiceStep(step){
+  sayQuest(textHtml(step.scenario), {keep:true, choices:(step.options||[]).map((opt,i)=>({
+    text:textHtml(opt.text),
+    primary:i===0,
+    fn:()=>advanceQuest({choice:opt.text}),
+  }))});
+}
+
+let debateTurnCount = 0;
+function renderDebateStep(step){
+  debateTurnCount = 0;
+  renderDebateTurn(step);
+}
+
+function renderDebateTurn(step){
+  const stanceText = step.reply
+    ? `<b>${textHtml(step.reply)}</b><br><br>我还在坚持：${textHtml(step.stance)} (${debateTurnCount}/${step.max_turns})`
+    : `<b>我的立场是：${textHtml(step.stance)}</b><br><br>${textHtml(step.prompt)}`;
+  sayQuest(stanceText, {keep:true});
+  choicesEl.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'quest-input-area';
+  wrap.innerHTML = `<input type="text" placeholder="来说服橙橙……" maxlength="500" /><button>反驳</button>`;
+  choicesEl.appendChild(wrap);
+  const inp = wrap.querySelector('input');
+  const btn = wrap.querySelector('button');
+  const submit = async()=>{
+    const arg = inp.value.trim();
+    if(!arg) return;
+    debateTurnCount++;
+    btn.disabled = true; inp.disabled = true;
+    choicesEl.innerHTML = '';
+    sayQuest('嗯，让我想想你说的……', {keep:true});
+    await new Promise(r=>setTimeout(r,800));
+    if(debateTurnCount >= step.max_turns){
+      await advanceQuest({text:arg});
+    } else {
+      try{
+        const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:arg}});
+        if(data.done){ await finishAdventure(); return; }
+        if(data.step && data.step.type==='debate' && data.step.reply){
+          renderDebateTurn(data.step);
+        } else if(data.step){
+          renderQuestStep(data.step);
+        }
+      }catch(e){
+        say('橙橙好像卡住了～', {keep:true, choices:[
+          {text:'🔄 再试', primary:true, fn:()=>renderDebateTurn(step)},
+        ]});
+      }
+    }
+  };
+  btn.onclick = submit;
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
+  inp.focus();
+}
+
+function renderSortStep(step){
+  const items = (step.items||[]).map((i,idx)=>({text:String(i.text||''), id:`sort_item_${idx}`}));
+  const buckets = step.buckets||[];
+  sayQuest(textHtml(step.prompt), {keep:true});
+  choicesEl.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'sort-area';
+  const pool = document.createElement('div');
+  pool.className = 'cards-pool';
+  pool.style.gridTemplateColumns = 'repeat(auto-fill,minmax(8rem,1fr))';
+  const bucketsWrap = document.createElement('div');
+  bucketsWrap.className = 'sort-buckets';
+  const bucketEls = {};
+  buckets.forEach(b=>{
+    const el = document.createElement('div');
+    el.className = 'sort-bucket';
+    el.dataset.bucketId = b.id;
+    el.innerHTML = `<div class="bucket-label">${textHtml(b.label)}</div>`;
+    el.addEventListener('dragover',e=>{e.preventDefault(); el.classList.add('drop-active');});
+    el.addEventListener('dragleave',()=>el.classList.remove('drop-active'));
+    el.addEventListener('drop',e=>{
+      e.preventDefault();
+      el.classList.remove('drop-active');
+      const itemId = e.dataTransfer && e.dataTransfer.getData('text/plain');
+      moveSortItem(itemId, b.id);
+    });
+    bucketsWrap.appendChild(el);
+    bucketEls[b.id] = el;
+  });
+  const poolEls = {};
+  items.forEach(item=>{
+    const el = document.createElement('div');
+    el.className = 'sort-item';
+    el.textContent = item.text;
+    el.draggable = true;
+    el.dataset.itemId = item.id;
+    el.addEventListener('dragstart',e=>{
+      el.classList.add('dragging');
+      if(e.dataTransfer){ e.dataTransfer.setData('text/plain', item.id); e.dataTransfer.effectAllowed='move'; }
+    });
+    el.addEventListener('dragend',()=>el.classList.remove('dragging'));
+    el.addEventListener('pointerdown',e=>beginSortTouchDrag(e,item,el,bucketEls));
+    pool.appendChild(el);
+    poolEls[item.id] = {el, text:item.text, bucket:null};
+  });
+  wrap.append(bucketsWrap, pool);
+  choicesEl.appendChild(wrap);
+  const submitBtn = document.createElement('button');
+  submitBtn.className = 'choice primary';
+  submitBtn.textContent = '✅ 分好了！';
+  submitBtn.style.width = 'min(100%,44rem)';
+  submitBtn.onclick = ()=>{
+    const classifications = {};
+    Object.values(poolEls).forEach(v=>{
+      if(v.bucket) classifications[v.text] = v.bucket;
+    });
+    if(Object.keys(classifications).length < items.length){
+      sayQuest('还有没分完的呢！把它们拖到对应的分类里吧。', {keep:true});
+      return;
+    }
+    advanceQuest({classifications});
+  };
+  choicesEl.appendChild(submitBtn);
+
+  function moveSortItem(itemId, bucketId){
+    const item = poolEls[itemId];
+    if(!item) return;
+    item.el.remove();
+    item.bucket = bucketId;
+    bucketEls[bucketId].appendChild(item.el);
+    item.el.draggable = true;
+  }
+
+  function beginSortTouchDrag(event, item, source, bucketEls){
+    if(event.pointerType==='mouse') return;
+    const startX = event.clientX, startY = event.clientY;
+    let dragging = false, ghost = null;
+    source.setPointerCapture(event.pointerId);
+    const onMove = (e)=>{
+      if(!dragging && Math.hypot(e.clientX-startX, e.clientY-startY)<8) return;
+      e.preventDefault();
+      if(!dragging){
+        dragging = true;
+        source.classList.add('dragging');
+        ghost = source.cloneNode(true);
+        ghost.classList.remove('dragging');
+        ghost.classList.add('card-drag-ghost');
+        ghost.style.width = `${source.getBoundingClientRect().width}px`;
+        document.body.appendChild(ghost);
+      }
+      ghost.style.left = `${e.clientX}px`;
+      ghost.style.top = `${e.clientY}px`;
+      Object.values(bucketEls).forEach(el=>el.classList.toggle('drop-active', pointInsideElement(e.clientX, e.clientY, el)));
+    };
+    const onEnd = (e)=>{
+      source.removeEventListener('pointermove', onMove);
+      source.classList.remove('dragging');
+      if(ghost) ghost.remove();
+      Object.values(bucketEls).forEach(el=>el.classList.remove('drop-active'));
+      if(dragging){
+        e.preventDefault();
+        for(const [bid, el] of Object.entries(bucketEls)){
+          if(pointInsideElement(e.clientX, e.clientY, el)){ moveSortItem(item.id, bid); break; }
+        }
+      }
+    };
+    source.addEventListener('pointermove', onMove);
+    source.addEventListener('pointerup', onEnd, {once:true});
+    source.addEventListener('pointercancel', onEnd, {once:true});
+  }
+}
+
+function renderCreateStep(step){
+  sayQuest(`${textHtml(step.prompt)}<br><div class="create-ai-version"><b>橙橙的版本：</b>${textHtml(step.ai_example)}</div>`, {keep:true});
+  choicesEl.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'quest-input-area';
+  wrap.innerHTML = `<input type="text" placeholder="${textHtml(step.placeholder||'写下你的版本……')}" maxlength="1000" /><button>提交</button>`;
+  choicesEl.appendChild(wrap);
+  const inp = wrap.querySelector('input');
+  const btn = wrap.querySelector('button');
+  const submit = async()=>{
+    const creation = inp.value.trim();
+    if(!creation) return;
+    btn.disabled = true; inp.disabled = true;
+    choicesEl.innerHTML = '';
+    sayQuest('让我看看你写的……', {keep:true});
+    await new Promise(r=>setTimeout(r,800));
+    try{
+      const data = await postJson('/quest/step', {session:SID, action:'next', payload:{text:creation}});
+      if(data.done){ await finishAdventure(); return; }
+      if(data.step && data.step.reply){
+        sayQuest(`<b>${textHtml(data.step.reply)}</b>`, {keep:true, choices:[
+          {text:'⏭️ 继续', primary:true, fn:()=>advanceQuest({text:creation, acknowledged:true})},
+        ]});
+      } else if(data.step){
+        renderQuestStep(data.step);
+      }
+    }catch(e){
+      say('橙橙好像卡住了～', {keep:true, choices:[
+        {text:'🔄 再试', primary:true, fn:()=>renderCreateStep(step)},
+      ]});
+    }
+  };
+  btn.onclick = submit;
+  inp.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
+  inp.focus();
 }
 
 function renderFeedArea(){
@@ -1322,7 +1670,6 @@ function renderFeedArea(){
     feedQuestCard(event.dataTransfer&&event.dataTransfer.getData('text/plain'));
   });
 
-  // 已喂的卡片显示在喂食区
   fedCards.forEach(c=>{
     const el=document.createElement('button');
     el.type='button';
@@ -1335,7 +1682,6 @@ function renderFeedArea(){
     zone.appendChild(el);
   });
 
-  // 喂食按钮（有喂卡片才显示）
   if(fedCards.length>0){
     const btn=document.createElement('button');
     btn.className='feed-btn';
@@ -1345,7 +1691,6 @@ function renderFeedArea(){
     zone.appendChild(btn);
   }
 
-  // 卡片池（还没喂的）
   questCards.filter(c=>!fedCards.some(f=>f.card_id===c.card_id)).forEach(c=>{
     const el=document.createElement('button');
     el.type='button';
@@ -1382,11 +1727,6 @@ function feedQuestCard(cardId){
   if(!card||fedCards.some(item=>item.card_id===card.card_id)) return;
   fedCards.push(card);
   renderFeedArea();
-}
-
-function pointInsideElement(x,y,element){
-  const rect=element.getBoundingClientRect();
-  return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;
 }
 
 function beginTouchCardDrag(event,card,source,zone){
@@ -1438,7 +1778,6 @@ function cancelTouchCardDrag(event){ finishTouchCardDrag(event,false); }
 async function feedAndPredict(){
   if(fedCards.length===0 || questBusy || !activeQuest) return;
   questBusy = true;
-  // 橙橙吃东西的动画
   buddy.classList.add('eating');
   sayQuest('啊呜啊呜……让我嚼一嚼这些线索！', {keep:true});
   setTimeout(()=>buddy.classList.remove('eating'), 1300);
@@ -1447,12 +1786,9 @@ async function feedAndPredict(){
   say('……', {keep:true});
   try{
     const d = await postJson('/quest/feed', {
-      session:SID,
-      card_ids:window._lastFedCardIds,
-      round:feedRound,
+      session:SID, card_ids:window._lastFedCardIds, round:feedRound,
     });
     window._lastPrediction = d.reply;
-    // 把"结果靠不靠谱"的判断留给孩子
     sayQuest(textHtml(d.reply) + '<br><br><b>你觉得我这次猜得怎么样？靠谱吗？</b>', {keep:true, choices:[
       {text:'👍 我觉得靠谱！', fn:()=>kidJudges(true, d.reply)},
       {text:'🤔 好像不太对…', fn:()=>kidJudges(false, d.reply)}
@@ -1460,7 +1796,7 @@ async function feedAndPredict(){
   }catch(error){
     say(`橙橙好像卡住了～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
       {text:'🔄 再喂一次', primary:true, fn:renderFeedArea},
-      {text:'🗺️ 换一个任务', fn:startQuest},
+      {text:'⬅️ 回去选别的', fn:startQuest},
     ]});
   }finally{
     questBusy = false;
@@ -1474,18 +1810,13 @@ function retryFeed(message, reset=false){
   renderFeedArea();
 }
 
-// 孩子自己判断橙橙的预测靠不靠谱（事实与轨迹由后端记录）
 async function kidJudges(thinksGood, lastReply){
   if(questBusy) return;
   questBusy=true;
   choicesEl.innerHTML='';
   let shouldApply=false;
   try{
-    await postJson('/quest/judge', {
-      session:SID,
-      phase:'predict',
-      judgment:thinksGood ? 'reliable' : 'unreliable',
-    });
+    await postJson('/quest/judge', {session:SID, phase:'predict', judgment:thinksGood ? 'reliable' : 'unreliable'});
     if(thinksGood){
       shouldApply=true;
     } else {
@@ -1503,7 +1834,6 @@ async function kidJudges(thinksGood, lastReply){
   if(shouldApply) applyToReality(lastReply);
 }
 
-// 把预测交给当前主题里的现实角色，看现实世界后果
 async function applyToReality(prediction){
   if(questBusy) return;
   questBusy=true;
@@ -1511,13 +1841,10 @@ async function applyToReality(prediction){
   sayQuest(`${textHtml(outcomeUi.apply_intro)}<br><br>⏳ 过了一阵子……`, {keep:true});
   try{
     const d = await postJson('/quest/apply', {
-      session:SID,
-      prediction:prediction,
-      card_ids:window._lastFedCardIds || [],
-      round:feedRound,
+      session:SID, prediction:prediction,
+      card_ids:window._lastFedCardIds || [], round:feedRound,
     });
     window._lastActualSolved = Boolean(d.solved);
-    // 展示现实后果，让孩子判断"真的解决了吗"
     sayQuest(textHtml(d.reply), {keep:true, choices:[
       {text:textHtml(outcomeUi.solved_choice), fn:()=>realityOutcome(true, Boolean(d.solved))},
       {text:textHtml(outcomeUi.unsolved_choice), fn:()=>realityOutcome(false, Boolean(d.solved))}
@@ -1525,28 +1852,23 @@ async function applyToReality(prediction){
   }catch(error){
     say(`（看看结果时出了点问题～）<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
       {text:'🔄 再看一次', primary:true, fn:()=>applyToReality(prediction)},
-      {text:'🗺️ 换一个任务', fn:startQuest},
+      {text:'⬅️ 回去选别的', fn:startQuest},
     ]});
   }finally{
     questBusy=false;
   }
 }
 
-// 孩子判断现实结果后，先让后端记录，再按真实后果展示下一步。
 async function realityOutcome(kidSaysSolved, actuallySolved){
   if(questBusy) return;
   questBusy=true;
   choicesEl.innerHTML='';
   const outcomeUi = currentOutcomeUi();
   try{
-    await postJson('/quest/judge', {
-      session:SID,
-      phase:'reality',
-      judgment:kidSaysSolved ? 'solved' : 'unsolved',
-    });
+    await postJson('/quest/judge', {session:SID, phase:'reality', judgment:kidSaysSolved ? 'solved' : 'unsolved'});
     if(actuallySolved && kidSaysSolved){
       sayQuest(`<b>${textHtml(outcomeUi.success)}</b>`, {keep:true, choices:[
-        {text:'📊 看我的探险报告', primary:true, fn:loadJourneyReport},
+        {text:'⏭️ 继续', primary:true, fn:()=>advanceQuest({solved:true})},
       ]});
     } else if(!actuallySolved){
       const feedback = kidSaysSolved ? outcomeUi.guided : outcomeUi.self_discovered;
@@ -1562,7 +1884,7 @@ async function realityOutcome(kidSaysSolved, actuallySolved){
       });
     } else {
       sayQuest(textHtml(outcomeUi.false_negative), {keep:true, choices:[
-        {text:'📊 完成这次体验', primary:true, fn:loadJourneyReport},
+        {text:'⏭️ 继续', primary:true, fn:()=>advanceQuest({solved:false})},
       ]});
     }
   }catch(error){
@@ -1581,9 +1903,9 @@ async function submitReflection(choice){
   const outcomeUi = currentOutcomeUi();
   try{
     const data = await postJson('/quest/reflect', {session:SID, choice:choice});
-    sayQuest(`${textHtml(data.reply)}<br><br>接下来由你决定：再试一次，或者先完成这次体验。`, {keep:true, choices:[
+    sayQuest(`${textHtml(data.reply)}<br><br>接下来由你决定：再试一次，或者继续冒险。`, {keep:true, choices:[
       {text:'🔄 再试一次', primary:true, fn:()=>retryFeed(textHtml(outcomeUi.retry), true)},
-      {text:'📊 完成这次体验', fn:loadJourneyReport},
+      {text:'⏭️ 继续冒险', fn:()=>advanceQuest({reflected:true})},
     ]});
   }catch(error){
     say(`刚才的想法没有记下来～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
@@ -1595,59 +1917,7 @@ async function submitReflection(choice){
 }
 
 async function loadJourneyReport(){
-  if(questBusy) return;
-  questBusy=true;
-  choicesEl.innerHTML='';
-  try{
-    const report = await postJson('/quest/report', {session:SID});
-    inQuest=false;
-    setInputVisible(true);
-    showReport(report);
-  }catch(error){
-    say(`探险报告还没有准备好～<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
-      {text:'🔄 再试一次', primary:true, fn:loadJourneyReport},
-    ]});
-  }finally{
-    questBusy=false;
-  }
-}
-
-function showFeedReflect(lastReply){
-  // 复盘 + 出报告
-  const report = {
-    title:'积水侦探 · 探险报告',
-    problem:'最近小区下暴雨就积水。我和橙橙组成"积水侦探小队"，一起预测哪里最容易积水，好提醒邻居和物业。',
-    star:{icon:'💡', name:'数据思维'},
-    footprints:[
-      `我亲手挑选了${feedRound>1?'并修正了':''}有用的线索喂给橙橙`,
-      '我发现：给的线索越对、越全，橙橙猜得越准',
-      '我领悟到：判断给AI什么数据，要靠我们人——这是AI替代不了我们的地方'
-    ]
-  };
-  sayQuest(lastReply + '<br><br>🎉 我们成功预测了哪里容易积水！', {keep:true});
-  inQuest=false; setInputVisible(true);
-  setTimeout(()=>showReport(report), 2200);
-}
-
-async function chooseOption(choiceText){
-  say('……', {keep:true});
-  try{
-    const r = await fetch('/quest/choose', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({session:SID, choice:choiceText})
-    });
-    const d = await r.json();
-    if(d.done){
-      inQuest = false;
-      document.body.classList.remove('quest-mode');
-      setInputVisible(true);
-      // 先显示收尾话，再弹出冒险报告
-      sayQuest(d.reply + '<br><br>' + (d.final||''), {keep:true});
-      setTimeout(()=>{ if(d.report) showReport(d.report); }, 1800);
-    } else {
-      renderQuestStep(d);
-    }
-  }catch(e){ say('橙橙好像卡住了，检查一下后端～'); }
+  await finishAdventure();
 }
 
 function exitQuest(){

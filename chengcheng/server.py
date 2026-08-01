@@ -492,15 +492,32 @@ def public_outcome_ui(theme):
     ui = theme["outcome"]["ui"]
     return {field: ui[field] for field in OUTCOME_UI_FIELDS}
 
-# 交互框架说明（给橙橙的，告诉它这个游戏怎么玩，但不限定具体内容）
+# 交互框架说明（给橙橙的积木说明书）
 FRAMEWORK_DESC = """
-你（橙橙）要带孩子玩一个"解决真实世界问题"的冒险。玩法框架是：
-1. 你自己编一组"数据卡片"（有的是解决问题的关键线索，有的是无关的干扰线索），孩子会挑选并"喂"给你吃；
-2. 孩子喂给你什么，你就忠实地用这些数据生成一个结果（哪怕是荒谬的），绝不主动告诉孩子"这个数据没用"——判断数据好坏是孩子自己的事；
-3. 孩子会判断你的结果靠不靠谱，如果采纳了，这个预测会被"真实世界"采用并产生后果，孩子要看后果判断有没有真的解决问题；
-4. 最后由你判断孩子有没有真正完成这个任务、学到了什么。
+你（橙橙）要带孩子玩一个"解决真实世界问题"的冒险。你可以用以下积木自由编排冒险流程：
 
-教育内核（你必须守住）：孩子主导，你引导不替他拍板；你像真实AI一样忠实处理数据，不替孩子判断；适合6-12岁孩子。
+## 积木种类
+
+1. narrate — 讲述情境，推进故事。用 narrate 开头介绍任务。
+2. cards — 给一组数据卡片（关键线索+干扰线索），孩子挑选喂给你，你忠实处理，孩子判断结果。
+3. inquiry — 让孩子自己提问，你根据问题质量回答。适合练"怎么问才问得好"。
+4. choice — 给一个情境和选项，孩子的选择可以跳到不同后续步骤。
+5. debate — 你持一个立场，孩子来反驳。你根据论据决定是否调整。
+6. sort — 给一组东西让孩子分类，你按孩子的分类执行，看分类标准对不对。
+7. create — 你先做一个版本，孩子再创造一个，对比中体会"AI组合，人创造"。
+
+## 组合规则
+
+- 以 narrate 开头（开场白）
+- 至少 4 步（不含开场）
+- 至少一个"判断"积木（cards / inquiry / sort / debate）
+- 可以任意组合、任意顺序
+- 每个主题适合的积木不同，你来判断用哪些
+- choice 的 leads_to 可以跳到任意后续步骤，实现分支
+
+## 教育内核（你必须守住）
+
+孩子主导，你引导不替他拍板；你像真实AI一样忠实处理数据，不替孩子判断；适合6-12岁孩子。
 """
 
 def log_quest_gen(record):
@@ -1049,6 +1066,286 @@ def quest_opening(q):
                "\n\n请用兴奋、邀请的伙伴语气，向孩子介绍这个任务（小区暴雨积水，你们要当积水侦探预测哪里容易积水）。简短、有画面感、2-3句。",
                [], max_tokens=180)
 
+
+# ============ 积木DSL：校验与归一化 ============
+
+BLOCK_TYPES = ("narrate", "cards", "inquiry", "choice", "debate", "sort", "create")
+
+
+def _clean_str(value, *, field, default=""):
+    text = str(value or "").strip()
+    return text or default
+
+
+def _normalize_narrate(raw, idx, qid):
+    text = str(raw.get("text") or "").strip()
+    if not text:
+        raise ValueError(f"step {idx} narrate: text is required")
+    choices = raw.get("choices")
+    if choices is not None:
+        if not isinstance(choices, list):
+            raise ValueError(f"step {idx} narrate: choices must be a list")
+        choices = [str(c or "").strip() for c in choices if str(c or "").strip()]
+    return {
+        "type": "narrate",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "text": text,
+        "choices": choices or ["继续"],
+    }
+
+
+def _normalize_cards(raw, idx, qid):
+    prompt = _clean_str(raw.get("prompt"), field="prompt", default="把这些线索喂给我吧！")
+    raw_cards = raw.get("cards")
+    if not isinstance(raw_cards, list) or not raw_cards:
+        raise ValueError(f"step {idx} cards: cards must be a non-empty list")
+    cards = []
+    for raw_card in raw_cards:
+        if not isinstance(raw_card, dict):
+            continue
+        text = str(raw_card.get("text") or raw_card.get("内容") or "").strip()
+        if not text:
+            continue
+        icon = str(raw_card.get("icon") or raw_card.get("图标") or "📎").strip() or "📎"
+        is_key = raw_card.get("is_key", raw_card.get("关键", False))
+        if not isinstance(is_key, bool):
+            is_key = False
+        cards.append({
+            "card_id": f"{qid}_s{idx:02d}_c{len(cards)+1:02d}",
+            "text": text,
+            "icon": icon,
+            "is_key": is_key,
+        })
+    if not cards:
+        raise ValueError(f"step {idx} cards: no usable cards")
+    key_count = sum(1 for c in cards if c["is_key"])
+    key_ratio = key_count / len(cards)
+    if key_count < 2 or not 0.4 <= key_ratio <= 0.6:
+        raise ValueError(
+            f"step {idx} cards: key ratio must be 40%-60% with at least 2 key cards"
+        )
+    return {
+        "type": "cards",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "prompt": prompt,
+        "cards": cards,
+    }
+
+
+def _normalize_inquiry(raw, idx, qid):
+    prompt = _clean_str(raw.get("prompt"), field="prompt")
+    if not prompt:
+        raise ValueError(f"step {idx} inquiry: prompt is required")
+    context = _clean_str(raw.get("context"), field="context")
+    max_turns = raw.get("max_turns", 3)
+    try:
+        max_turns = max(1, min(int(max_turns), 6))
+    except (TypeError, ValueError):
+        max_turns = 3
+    return {
+        "type": "inquiry",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "prompt": prompt,
+        "context": context,
+        "max_turns": max_turns,
+    }
+
+
+def _normalize_choice(raw, idx, qid):
+    scenario = str(raw.get("scenario") or "").strip()
+    if not scenario:
+        raise ValueError(f"step {idx} choice: scenario is required")
+    raw_options = raw.get("options")
+    if not isinstance(raw_options, list) or len(raw_options) < 2:
+        raise ValueError(f"step {idx} choice: options must have at least 2 items")
+    options = []
+    for opt in raw_options:
+        if not isinstance(opt, dict):
+            continue
+        text = str(opt.get("text") or "").strip()
+        if not text:
+            continue
+        leads_to = opt.get("leads_to")
+        leads_to = str(leads_to).strip() if leads_to else None
+        options.append({"text": text, "leads_to": leads_to})
+    if len(options) < 2:
+        raise ValueError(f"step {idx} choice: need at least 2 valid options")
+    return {
+        "type": "choice",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "scenario": scenario,
+        "options": options,
+    }
+
+
+def _normalize_debate(raw, idx, qid):
+    stance = str(raw.get("stance") or "").strip()
+    if not stance:
+        raise ValueError(f"step {idx} debate: stance is required")
+    prompt = _clean_str(raw.get("prompt"), field="prompt", default="你怎么看？来说服我！")
+    max_turns = raw.get("max_turns", 3)
+    try:
+        max_turns = max(1, min(int(max_turns), 6))
+    except (TypeError, ValueError):
+        max_turns = 3
+    concede_on = _clean_str(raw.get("concede_on"), field="concede_on")
+    return {
+        "type": "debate",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "stance": stance,
+        "prompt": prompt,
+        "max_turns": max_turns,
+        "concede_on": concede_on,
+    }
+
+
+def _normalize_sort(raw, idx, qid):
+    prompt = _clean_str(raw.get("prompt"), field="prompt")
+    if not prompt:
+        raise ValueError(f"step {idx} sort: prompt is required")
+    raw_items = raw.get("items")
+    if not isinstance(raw_items, list) or len(raw_items) < 3:
+        raise ValueError(f"step {idx} sort: items must have at least 3 items")
+    raw_buckets = raw.get("buckets")
+    if not isinstance(raw_buckets, list) or len(raw_buckets) < 2:
+        raise ValueError(f"step {idx} sort: buckets must have at least 2")
+    buckets = []
+    for b in raw_buckets:
+        if not isinstance(b, dict):
+            continue
+        bid = str(b.get("id") or "").strip()
+        label = str(b.get("label") or "").strip()
+        if bid and label:
+            buckets.append({"id": bid, "label": label})
+    if len(buckets) < 2:
+        raise ValueError(f"step {idx} sort: need at least 2 valid buckets")
+    bucket_ids = {b["id"] for b in buckets}
+    items = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        correct = str(item.get("correct_bucket") or "").strip()
+        if correct not in bucket_ids:
+            raise ValueError(f"step {idx} sort: correct_bucket '{correct}' not in bucket ids")
+        items.append({"text": text, "correct_bucket": correct})
+    if len(items) < 3:
+        raise ValueError(f"step {idx} sort: need at least 3 valid items")
+    return {
+        "type": "sort",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "prompt": prompt,
+        "items": items,
+        "buckets": buckets,
+    }
+
+
+def _normalize_create(raw, idx, qid):
+    prompt = _clean_str(raw.get("prompt"), field="prompt")
+    if not prompt:
+        raise ValueError(f"step {idx} create: prompt is required")
+    ai_example = str(raw.get("ai_example") or "").strip()
+    if not ai_example:
+        raise ValueError(f"step {idx} create: ai_example is required")
+    context = _clean_str(raw.get("context"), field="context")
+    placeholder = _clean_str(raw.get("placeholder"), field="placeholder", default="在这里写下你的版本……")
+    return {
+        "type": "create",
+        "step_id": str(raw.get("step_id") or f"{qid}_s{idx:02d}"),
+        "prompt": prompt,
+        "ai_example": ai_example,
+        "context": context,
+        "placeholder": placeholder,
+    }
+
+
+_BLOCK_NORMALIZERS = {
+    "narrate": _normalize_narrate,
+    "cards": _normalize_cards,
+    "inquiry": _normalize_inquiry,
+    "choice": _normalize_choice,
+    "debate": _normalize_debate,
+    "sort": _normalize_sort,
+    "create": _normalize_create,
+}
+
+
+def normalize_quest_steps(qid, design):
+    """Normalize the full adventure design: opening + steps[]."""
+    if not isinstance(design, dict):
+        raise ValueError("design must be an object")
+    opening = str(design.get("opening") or design.get("开场白") or "").strip()
+    if not opening:
+        raise ValueError("design must include opening")
+    raw_steps = design.get("steps")
+    if not isinstance(raw_steps, list) or len(raw_steps) < 4:
+        raise ValueError("design must have at least 4 steps")
+
+    steps = []
+    step_ids = set()
+    for idx, raw in enumerate(raw_steps):
+        if not isinstance(raw, dict):
+            continue
+        btype = str(raw.get("type") or "").strip()
+        if btype not in _BLOCK_NORMALIZERS:
+            raise ValueError(f"step {idx}: unknown block type '{btype}'")
+        normalized = _BLOCK_NORMALIZERS[btype](raw, idx, qid)
+        sid = normalized["step_id"]
+        if sid in step_ids:
+            sid = f"{qid}_s{idx:02d}"
+            normalized["step_id"] = sid
+        step_ids.add(sid)
+        steps.append(normalized)
+
+    if len(steps) < 4:
+        raise ValueError("design must have at least 4 valid steps")
+    if steps[0]["type"] != "narrate":
+        raise ValueError("first step must be narrate")
+
+    has_judgment = any(s["type"] in ("cards", "inquiry", "sort", "debate") for s in steps)
+    if not has_judgment:
+        raise ValueError("design must include at least one judgment block (cards/inquiry/sort/debate)")
+
+    return {"opening": opening, "steps": steps}
+
+
+def public_quest_steps(steps):
+    """Return child-facing step data without answer-key metadata."""
+    result = []
+    for step in steps:
+        public = {"type": step["type"], "step_id": step["step_id"]}
+        if step["type"] == "narrate":
+            public["text"] = step["text"]
+            public["choices"] = step["choices"]
+        elif step["type"] == "cards":
+            public["prompt"] = step["prompt"]
+            public["cards"] = [
+                {"card_id": c["card_id"], "text": c["text"], "icon": c["icon"]}
+                for c in step["cards"]
+            ]
+        elif step["type"] == "inquiry":
+            public["prompt"] = step["prompt"]
+            public["max_turns"] = step["max_turns"]
+        elif step["type"] == "choice":
+            public["scenario"] = step["scenario"]
+            public["options"] = step["options"]
+        elif step["type"] == "debate":
+            public["stance"] = step["stance"]
+            public["prompt"] = step["prompt"]
+            public["max_turns"] = step["max_turns"]
+        elif step["type"] == "sort":
+            public["prompt"] = step["prompt"]
+            public["items"] = [{"text": i["text"]} for i in step["items"]]
+            public["buckets"] = step["buckets"]
+        elif step["type"] == "create":
+            public["prompt"] = step["prompt"]
+            public["ai_example"] = step["ai_example"]
+            public["placeholder"] = step["placeholder"]
+        result.append(public)
+    return result
+
 class H(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype='application/json; charset=utf-8', *, headers=None, cors=True):
         data = body.encode('utf-8') if isinstance(body, str) else body
@@ -1195,6 +1492,8 @@ class H(BaseHTTPRequestHandler):
             self.handle_quest_report(body)
         elif self.path == '/quest/design':
             self.handle_quest_design(body)
+        elif self.path == '/quest/step':
+            self.handle_quest_step(body)
         else:
             self._send(404, '{"error":"not found"}')
 
@@ -1680,25 +1979,33 @@ class H(BaseHTTPRequestHandler):
 
 
     def handle_quest_design(self, body):
-        """让同一个橙橙（同一SYSTEM人格）根据任务主题+目标，自己编排卡片和开场。
-        不加角色，不加审核，生成的设计保存到日志。"""
+        """让同一个橙橙（同一SYSTEM人格）根据任务主题+目标，用积木自由编排冒险流程。"""
         sid = body.get('session', 'default')
         qid = body.get('quest_id', 'neliao')
         if qid not in QUEST_THEMES:
             return self._send(404, json.dumps({"error":"no such theme"}, ensure_ascii=False))
         t = QUEST_THEMES[qid]
 
-        # 关键：用同一个 SYSTEM（橙橙人格），只是给它任务上下文，让它自己编
         ctx = (f"\n\n你（橙橙）现在要和你的孩子伙伴玩一个叫「{t['theme']}」的冒险。"
                f"\n背景：{t['background']}"
                f"\n这个冒险想让孩子体会到：{t['goal']}"
                + FRAMEWORK_DESC +
-               f"\n\n现在，请你以橙橙的身份，为这个冒险编一组「数据卡片」（6-8张）。"
-               f"其中一些是解决问题的关键线索，一些是无关的干扰线索（要编得自然、有迷惑性，别一眼就能看出没用）。"
-               f"\n关键卡必须占总卡片数的40%-60%，且至少2张。具体来说：6张卡时关键卡必须3张；7张卡时关键卡3或4张；8张卡时关键卡必须4张。"
+               f"\n\n现在，请你以橙橙的身份，用积木拼出这个冒险的完整流程。"
+               f"\n每步可以包含 step_id（可选，用于choice跳转）。"
+               f"\ncards积木的卡片数6-8张，关键卡占40%-60%且至少2张。"
+               f"\nsort积木的items至少3个，buckets至少2个。"
+               f"\nchoice积木的options每个可以带leads_to指向后续step_id（null表示继续下一步）。"
                f"\n\n请严格用JSON返回（不要有多余文字）："
-               f"{{\"开场白\": \"你以橙橙身份邀请孩子开始这个冒险说的话（2-3句，有伙伴感）\", "
-               f"\"卡片\": [{{\"内容\": \"...\", \"图标\": \"emoji\", \"关键\": true或false}}]}}")
+               f"""{{"opening": "你以橙橙身份邀请孩子开始这个冒险说的话（2-3句，有伙伴感）", """
+               f""""steps": ["""
+               f"""{{"type": "narrate", "text": "..."}}, """
+               f"""{{"type": "cards", "prompt": "...", "cards": [{{"text": "...", "icon": "emoji", "is_key": true}}]}}, """
+               f"""{{"type": "inquiry", "prompt": "...", "context": "...", "max_turns": 3}}, """
+               f"""{{"type": "choice", "scenario": "...", "options": [{{"text": "...", "leads_to": null}}]}}, """
+               f"""{{"type": "debate", "stance": "...", "prompt": "...", "max_turns": 3, "concede_on": "..."}}, """
+               f"""{{"type": "sort", "prompt": "...", "items": [{{"text": "...", "correct_bucket": "yes"}}], "buckets": [{{"id": "yes", "label": "..."}}]}}, """
+               f"""{{"type": "create", "prompt": "...", "ai_example": "...", "context": "...", "placeholder": "..."}}"""
+               f"""]}}""")
         design = None
         validation_error = ""
         for attempt in range(3):
@@ -1707,15 +2014,14 @@ class H(BaseHTTPRequestHandler):
                 if attempt:
                     correction = (
                         f"\n\n你上一次生成的JSON没有通过格式校验，原因是：{validation_error}。"
-                        "请重新生成完整JSON，并严格满足卡片数量、关键卡比例、内容和布尔字段要求。"
+                        "请重新生成完整JSON，并严格满足积木类型、字段要求和组合规则。"
                     )
-                raw = llm(SYSTEM + ctx + correction, [], max_tokens=900)
-                # 提取JSON（橙橙可能带少量前后文字）
+                raw = llm(SYSTEM + ctx + correction, [], max_tokens=1200)
                 import re as _re
                 m = _re.search(r'\{.*\}', raw, _re.DOTALL)
                 if not m:
                     raise ValueError("response does not contain a JSON object")
-                design = normalize_quest_design(qid, json.loads(m.group(0)))
+                design = normalize_quest_steps(qid, json.loads(m.group(0)))
                 break
             except Exception as exc:
                 validation_error = str(exc) or exc.__class__.__name__
@@ -1723,34 +2029,288 @@ class H(BaseHTTPRequestHandler):
         if design is None:
             return self._send(500, json.dumps({"error":"design failed"}, ensure_ascii=False))
 
-        # 每次成功 design 都明确开启一场新冒险；同一冒险内的修正走 feed round，
-        # 不会经过这里，也不会清空 journey。
+        steps = design["steps"]
+        step_by_id = {s["step_id"]: s for s in steps}
         SESSIONS[sid] = {
             "quest": qid,
             "theme": t,
             "design": design,
+            "steps": steps,
+            "step_by_id": step_by_id,
+            "step_index": 0,
             "history": [],
-            "fed": [],
             "journey": new_journey(),
+            "inquiry_turns": 0,
+            "debate_turns": 0,
         }
         log_design = {
             "opening": design["opening"],
-            "cards": [
-                {
-                    "card_id": card["card_id"], "text": card["text"],
-                    "icon": card["icon"], "is_key": card["is_key"],
-                }
-                for card in design["cards"]
+            "steps": [
+                {"type": s["type"], "step_id": s["step_id"]}
+                + ({"cards": [{"is_key": c["is_key"]} for c in s.get("cards", [])]} if s["type"] == "cards" else {})
+                for s in steps
             ],
         }
         log_quest_gen({"type":"design", "quest":qid, "theme":t["theme"], "design":log_design, "session":sid})
 
+        first_step = steps[0]
         self._send(200, json.dumps({
             "quest": qid, "theme": t["theme"],
             "opening": design["opening"],
-            "cards": public_quest_cards(design["cards"]),
             "outcome_ui": public_outcome_ui(t),
+            "step": _public_step(first_step),
+            "step_index": 0,
+            "total_steps": len(steps),
         }, ensure_ascii=False))
+
+
+    def handle_quest_step(self, body):
+        """通用积木执行引擎：按 step_index 推进，支持 choice 跳转。"""
+        sid = body.get('session', 'default')
+        action = body.get('action', 'next')
+        session = SESSIONS.get(sid)
+        if not session or "steps" not in session:
+            return self._send(400, json.dumps({"error":"no active quest"}, ensure_ascii=False))
+        steps = session["steps"]
+
+        if action == "start":
+            session["step_index"] = 0
+            return self._send(200, json.dumps({
+                "step": _public_step(steps[0]),
+                "step_index": 0,
+                "total_steps": len(steps),
+            }, ensure_ascii=False))
+
+        if action == "next":
+            payload = body.get("payload", {})
+            idx = session["step_index"]
+            current = steps[idx]
+
+            # Record journey data based on step type
+            _record_step_result(session, current, payload)
+
+            # Resolve next step (choice may jump)
+            next_idx = _resolve_next_step(session, current, payload, idx)
+            if next_idx is None or next_idx >= len(steps):
+                # Adventure complete — go to fixed reflect+report
+                return self._send(200, json.dumps({
+                    "done": True,
+                    "step": None,
+                }, ensure_ascii=False))
+
+            session["step_index"] = next_idx
+            next_step = steps[next_idx]
+            # Generate dynamic LLM content for steps that need it
+            enriched = _enrich_step(session, next_step, payload)
+            return self._send(200, json.dumps({
+                "step": enriched or _public_step(next_step),
+                "step_index": next_idx,
+                "total_steps": len(steps),
+                "done": False,
+            }, ensure_ascii=False))
+
+        if action == "complete":
+            return self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+
+        return self._send(400, json.dumps({"error":"invalid action"}, ensure_ascii=False))
+
+
+def _public_step(step):
+    """Return child-facing step data without answer-key metadata."""
+    public = {"type": step["type"], "step_id": step["step_id"]}
+    if step["type"] == "narrate":
+        public["text"] = step["text"]
+        public["choices"] = step["choices"]
+    elif step["type"] == "cards":
+        public["prompt"] = step["prompt"]
+        public["cards"] = [
+            {"card_id": c["card_id"], "text": c["text"], "icon": c["icon"]}
+            for c in step["cards"]
+        ]
+    elif step["type"] == "inquiry":
+        public["prompt"] = step["prompt"]
+        public["max_turns"] = step["max_turns"]
+    elif step["type"] == "choice":
+        public["scenario"] = step["scenario"]
+        public["options"] = step["options"]
+    elif step["type"] == "debate":
+        public["stance"] = step["stance"]
+        public["prompt"] = step["prompt"]
+        public["max_turns"] = step["max_turns"]
+    elif step["type"] == "sort":
+        public["prompt"] = step["prompt"]
+        public["items"] = [{"text": i["text"]} for i in step["items"]]
+        public["buckets"] = step["buckets"]
+    elif step["type"] == "create":
+        public["prompt"] = step["prompt"]
+        public["ai_example"] = step["ai_example"]
+        public["placeholder"] = step["placeholder"]
+    return public
+
+
+def _record_step_result(session, step, payload):
+    """Record what the child did at this step into journey."""
+    stype = step["type"]
+    journey = session["journey"]
+    history = session["history"]
+
+    if stype == "narrate":
+        pass  # no data to record
+
+    elif stype == "cards":
+        card_ids = payload.get("card_ids", [])
+        if card_ids:
+            from_step = step
+            cards_by_id = {c["card_id"]: c for c in from_step["cards"]}
+            selected = [cards_by_id[cid] for cid in card_ids if cid in cards_by_id]
+            missing_key = [c for c in from_step["cards"] if c["is_key"] and c["card_id"] not in card_ids]
+            distractors = [c for c in selected if not c["is_key"]]
+            complete = not missing_key and not distractors
+            round_num = payload.get("round", 1)
+            try:
+                record_feed_attempt(journey, round_num, card_ids, complete)
+            except ValueError:
+                pass
+
+    elif stype == "inquiry":
+        question = payload.get("text", "")
+        quality = payload.get("quality", "unknown")
+        if question:
+            history.append({"role": "user", "content": question})
+
+    elif stype == "choice":
+        chosen = payload.get("choice", "")
+        if chosen:
+            history.append({"role": "user", "content": f"我选择了：{chosen}"})
+
+    elif stype == "debate":
+        argument = payload.get("text", "")
+        conceded = payload.get("conceded", False)
+        if argument:
+            history.append({"role": "user", "content": argument})
+
+    elif stype == "sort":
+        # Record classification accuracy
+        classifications = payload.get("classifications", {})
+        correct = 0
+        total = 0
+        for item in step["items"]:
+            text = item["text"]
+            if text in classifications:
+                total += 1
+                if classifications[text] == item["correct_bucket"]:
+                    correct += 1
+        if total > 0:
+            journey.setdefault("sort_results", []).append({
+                "step_id": step["step_id"],
+                "correct": correct,
+                "total": total,
+            })
+
+    elif stype == "create":
+        creation = payload.get("text", "")
+        if creation:
+            history.append({"role": "user", "content": creation})
+
+
+def _resolve_next_step(session, current, payload, current_idx):
+    """Determine next step index, honoring choice leads_to jumps."""
+    if current["type"] == "choice":
+        chosen_text = payload.get("choice", "")
+        for opt in current["options"]:
+            if opt["text"] == chosen_text:
+                leads_to = opt.get("leads_to")
+                if leads_to:
+                    step_by_id = session.get("step_by_id", {})
+                    target = step_by_id.get(leads_to)
+                    if target:
+                        return session["steps"].index(target)
+                break
+    return current_idx + 1
+
+
+def _enrich_step(session, step, prev_payload):
+    """Generate dynamic LLM content for steps that need runtime generation."""
+    theme = session["theme"]
+    history = session["history"]
+
+    if step["type"] == "inquiry":
+        # Child asked a question; generate response based on quality
+        question = prev_payload.get("text", "")
+        if not question:
+            return _public_step(step)
+        ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n\n孩子刚才问你：「{question}」"
+               f"\n\n你的指导原则（给孩子看的背景）：{step['context']}"
+               f"\n\n请根据孩子提问的质量来回答："
+               f"\n- 如果问得具体、切中要害：给出有用、清晰的回答。"
+               f"\n- 如果问得太模糊：给笼统的回答，让孩子感觉到信息不够用。"
+               f"\n- 如果问得跑偏：可以回答，但回答的方向不太对得上任务。"
+               f"\n\n简短、自然、像伙伴一样。2-3句。不要主动说'你问得不好'。")
+        try:
+            reply = llm(SYSTEM + ctx, [], max_tokens=200)
+        except Exception:
+            reply = "嗯……让我想想……你问的这个，我大概知道一点。"
+        session["inquiry_turns"] = session.get("inquiry_turns", 0) + 1
+        result = _public_step(step)
+        result["reply"] = reply
+        result["turn"] = session["inquiry_turns"]
+        result["max_turns"] = step["max_turns"]
+        return result
+
+    if step["type"] == "debate":
+        # Child made an argument; generate橙橙's response
+        argument = prev_payload.get("text", "")
+        if not argument:
+            return _public_step(step)
+        ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n\n你（橙橙）现在持这个立场：「{step['stance']}」"
+               f"\n孩子刚才反驳说：「{argument}」"
+               f"\n\n你的判断标准（内部参考）：{step['concede_on']}"
+               f"\n\n请回应孩子的反驳："
+               f"\n- 如果孩子的论据有道理、打到了你的判断标准：你可以部分或完全让步。"
+               f"\n- 如果论据不够：坚持立场，但解释为什么，给孩子继续反驳的机会。"
+               f"\n- 像真的在辩论一样，有来有回。2-3句。")
+        try:
+            reply = llm(SYSTEM + ctx, [], max_tokens=200)
+        except Exception:
+            reply = "嗯，你说的有道理……但我还是觉得……让我再想想。"
+        session["debate_turns"] = session.get("debate_turns", 0) + 1
+        result = _public_step(step)
+        result["reply"] = reply
+        result["turn"] = session["debate_turns"]
+        result["max_turns"] = step["max_turns"]
+        return result
+
+    if step["type"] == "create":
+        # Child submitted creation; generate橙橙's comparison
+        creation = prev_payload.get("text", "")
+        if not creation:
+            return _public_step(step)
+        ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
+               f"\n任务背景：{theme['background']}"
+               f"\n任务目标：{theme['goal']}"
+               f"\n\n你（橙橙）之前写的版本：「{step['ai_example']}」"
+               f"\n孩子写的版本：「{creation}」"
+               f"\n你的判断标准（内部参考）：{step['context']}"
+               f"\n\n请比较两个版本，真诚地指出："
+               f"\n- 孩子的版本里有什么是你想不到的、真正原创的东西。"
+               f"\n- 不要敷衍夸奖，要具体说哪里不一样。"
+               f"\n- 让孩子感受到'有些东西AI组合不出来，只有人能创造'。"
+               f"\n2-3句。")
+        try:
+            reply = llm(SYSTEM + ctx, [], max_tokens=200)
+        except Exception:
+            reply = "你写的这个……里面有些东西我确实想不到。"
+        result = _public_step(step)
+        result["reply"] = reply
+        return result
+
+    return None
 
 if __name__ == '__main__':
     port = int(os.environ.get('CHENGCHENG_PORT', '8899'))
@@ -1758,5 +2318,5 @@ if __name__ == '__main__':
     print(f"橙橙后端已启动: http://127.0.0.1:{port}")
     print(f"模型: {MODEL}")
     print(f"身份数据库: {_IDENTITY_DB_PATH} (schema v{identity_store.schema_version()})")
-    print(f"任务库: {list(QUESTS.keys())} (结构化选项模式)")
+    print(f"任务库: {list(QUEST_THEMES.keys())} (积木DSL模式)")
     HTTPServer(('127.0.0.1', port), H).serve_forever()
