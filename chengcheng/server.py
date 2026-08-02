@@ -2120,24 +2120,31 @@ class H(BaseHTTPRequestHandler):
                + FRAMEWORK_DESC +
                f"\n\n现在，请你以橙橙的身份，用积木拼出这个冒险的完整流程。"
                f"\n每步可以给 step_id（可选）；choice 需要跳转时，leads_to 必须指向后面某步的 step_id。"
-               f"\n【积木库】你可以自由选择和组合以下积木来设计任务，每种积木是一个「互动形式」："
-               f"\n- narrate（叙述）：你讲故事、给背景、引导孩子思考。字段：text、choices。"
-               f"\n- cards（数据卡片）：孩子挑选数据卡片喂给你。字段：prompt、cards（恰好6张卡、恰好3张is_key=true）。"
-               f"\n- inquiry（提问）：孩子向你提问，你根据提问质量回答。字段：prompt、max_turns、context。"
-               f"\n- choice（选择）：孩子面对情境做选择，看后果。字段：scenario、options（含leads_to）。"
-               f"\n- debate（辩论）：孩子和你辩论，你有立场，孩子反驳。字段：stance、prompt、max_turns、concede_on。"
-               f"\n- sort（分类）：孩子把物品分类到桶里。字段：prompt、items、buckets（含correct_bucket）。"
-               f"\n- create（创作）：孩子创作作品，你比较版本。字段：prompt、ai_example、context。"
+               f"\n【积木库】每种积木的字段（标★的是必填，绝不能留空）："
+               f"\n- narrate（叙述）：你讲故事、给背景、引导孩子思考。★text（叙述内容）、choices（可选，默认[\"继续\"]）。"
+               f"\n- cards（数据卡片）：孩子挑选数据卡片喂给你。★prompt（引导语）、★cards（恰好6张卡、恰好3张is_key=true，每张含text+icon+is_key）。"
+               f"\n- inquiry（提问）：孩子向你提问，你根据提问质量回答。★prompt（引导孩子提问的话）、max_turns（最多几轮，默认3）、context（你判断提问好坏的内部标准）。"
+               f"\n- choice（选择）：孩子面对情境做选择，看后果。★scenario（情境描述）、★options（选项数组，每项含text；可选leads_to指向后续step_id）。"
+               f"\n- debate（辩论）：孩子和你辩论。★stance（你的立场）、★prompt（引导孩子反驳的话）、max_turns（默认3）、concede_on（你让步的条件）。"
+               f"\n- sort（分类）：孩子把物品分类到桶里。★prompt（引导语）、★items（要分类的物品数组，每项含text+correct_bucket）、★buckets（分类桶数组，至少2个，每项含id+label）。"
+               f"\n- create（创作）：孩子创作作品，你比较版本。★prompt（创作任务）、★ai_example（你的示范版本）、context（你判断原创性的内部标准）。"
                f"\n\n【根据任务性质选择积木】"
                f"\n- 如果任务是'写作文、画画、设计方案'：用 create（让孩子创作）+ debate（辩论 AI 能不能代替人创作）。"
                f"\n- 如果任务是'辟谣、判断真假'：用 inquiry（让孩子质疑）+ choice（选择信哪个）+ debate（辩论）。"
                f"\n- 如果任务是'数据预测、识别'：用 cards（喂数据）。"
                f"\n- 你可以混合使用，不要只用 narrate+cards。试试用 create、debate、inquiry、choice、sort，让任务形式更丰富。"
+               f"\n【硬性要求】创作类任务（写作文/画画/设计）必须包含 create 和 debate 积木；辟谣/判断类必须包含 inquiry 或 choice 积木；数据类必须包含 cards。如果任务属于创作类但你只用了 narrate+cards，说明你没有真正为孩子设计创作和思辨的机会，请重新设计。"
                f"\ncards积木必须恰好6张卡，其中恰好3张is_key为true。"
                f"\n每张卡的text最多35个中文字，整个JSON尽量简洁。"
                f"\n\n⚠️ 你必须只返回一个JSON对象，不要返回任何其他文字、不要Markdown格式化、不要解释。"
                f"\n直接以 {{ 开头，以 }} 结尾。"
-               f"\nJSON结构示例（只是参考，你可以自由设计）："
+               f"\n【完整示范】比如'作文'任务，你可以这样设计（注意create和debate的字段都填了）："
+               '\n{"opening":"小明说作文太难了，想让你帮他写。你们来想想，AI代写到底好不好。","steps":['
+               '{"type":"narrate","step_id":"intro","text":"小明把作文本一摔：你帮我写《我的妈妈》吧，AI写得又快又好！"},'
+               '{"type":"create","step_id":"write","prompt":"你先写一段《我的妈妈》，写完给我看。","ai_example":"我的妈妈有一头卷发，她每天早上给我做早饭。","context":"真正原创=只有孩子知道的具体细节和真实感受"},'
+               '{"type":"debate","step_id":"argue","stance":"AI写作文又快又好，应该让AI替小朋友写作文","prompt":"你同意我的看法吗？来说说你的理由。","max_turns":3,"concede_on":"孩子能说出AI写的没有真实经历和感情"},'
+               '{"type":"narrate","step_id":"end","text":"你看，你自己写的妈妈，比AI写的有温度多了。"}]}'
+               f"\n\nJSON结构示例（只是参考，你可以自由设计）："
                '\n{"opening":"开场白2-3句","steps":['
                '{"type":"narrate","step_id":"start","text":"建立情境"},'
                '{"type":"inquiry","step_id":"ask","prompt":"你想先问什么？","max_turns":2,"context":"好问题的判断标准"},'
