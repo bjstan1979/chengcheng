@@ -84,6 +84,15 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("overflow-wrap:anywhere", data_card_rule)
         self.assertIn("white-space:normal", data_card_rule)
 
+    def test_new_quest_choices_are_scrolled_into_view(self):
+        render_choices = self.html.split("function renderChoices(list){", 1)[1].split(
+            "// 显示/隐藏输入区", 1
+        )[0]
+        self.assertIn("requestAnimationFrame", render_choices)
+        self.assertIn("choicesEl.offsetTop+choicesEl.offsetHeight", render_choices)
+        self.assertIn("stage.scrollTo", render_choices)
+        self.assertIn("prefers-reduced-motion: reduce", render_choices)
+
     def test_child_ui_avoids_dark_blocks_and_mascot_status_overlay(self):
         self.assertNotIn('content:"橙橙在线"', self.html)
         primary_choice = self.html.split(".choice.primary {", 1)[1].split("}", 1)[0]

@@ -181,7 +181,10 @@
   .sort-bucket .bucket-label { font-weight:700; color:var(--color-ink); font-size:var(--text-sm); }
   .sort-item { min-height:2.5rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); padding:var(--space-xs) var(--space-sm); background:var(--color-surface); color:var(--color-ink); font-size:var(--text-sm); cursor:grab; touch-action:none; }
   .sort-item.dragging { opacity:.4; }
+  .sort-item.selected { border-color:var(--color-accent); background:var(--color-accent-soft); outline:2px solid var(--color-focus); outline-offset:2px; }
   /* 积木：create 对比区 */
+  .inquiry-hint, .debate-hint { width:min(100%,44rem); margin-top:var(--space-sm); padding:var(--space-sm) var(--space-md); border-radius:var(--radius-card); background:var(--color-accent-soft); color:var(--color-ink); font-size:var(--text-sm); line-height:1.5; }
+  .debate-stance { border-inline-start:var(--space-2xs) solid var(--color-accent); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper); line-height:1.55; margin-bottom:var(--space-sm); }
   .create-compare { width:min(100%,44rem); display:grid; gap:var(--space-sm); }
   .create-ai-version { border-inline-start:var(--space-2xs) solid var(--color-accent); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper); line-height:1.55; }
 
@@ -296,7 +299,7 @@
   <button class="mic-btn" id="micButton" type="button" aria-label="开始语音输入" aria-pressed="false">🎙️</button>
   <div class="text-entry">
     <input id="msgInput" type="text" placeholder="也可以打字告诉橙橙…" autocomplete="off">
-    <button class="send-btn" type="button" aria-label="发送文字" onclick="send()">➤</button>
+    <button class="send-btn" type="button" aria-label="发送文字" onclick="sendInput()">➤</button>
   </div>
   <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">点一下话筒开始说话</span></div>
   <audio id="replyAudio" preload="none"></audio>
@@ -306,6 +309,8 @@
 <script>
 const buddy = document.getElementById('buddy');
 const bubble = document.getElementById('bubble');
+const stage = document.getElementById('stage');
+const sendBtn = document.querySelector('.send-btn');
 const choicesEl = document.getElementById('choices');
 const input = document.getElementById('msgInput');
 const inputArea = document.querySelector('.input-area');
@@ -386,6 +391,8 @@ let cardDragState = null;
 let cardClickBlockedUntil = 0;
 let questSteps = [];
 let questStepIndex = 0;
+let currentQuestStep = null;
+let questInputHandler = null;
 const REFLECTION_CHOICES = [
   {code:'incomplete', text:'线索不够/不全'},
   {code:'irrelevant', text:'混进了没用的线索'},
@@ -878,6 +885,16 @@ function renderChoices(list){
     b.onclick=()=>c.fn();
     choicesEl.appendChild(b);
   });
+  if(list.length){
+    // 长回应会把新按钮挤到 stage 可视区之外。
+    // 等气泡和按钮完成布局后，把操作区滚到孩子眼前。
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const choicesBottom=choicesEl.offsetTop+choicesEl.offsetHeight;
+      const targetTop=Math.max(0,choicesBottom-stage.clientHeight+16);
+      stage.scrollTo({top:targetTop,behavior:reduced?'auto':'smooth'});
+    }));
+  }
 }
 
 // 显示/隐藏输入区（任务中用选项，隐藏输入框减少干扰）
@@ -939,6 +956,9 @@ function resetQuestState(){
   window._lastActualSolved = false;
   questSteps = [];
   questStepIndex = 0;
+  currentQuestStep = null;
+  questInputHandler = null;
+  input.placeholder = '也可以打字告诉橙橙…';
 }
 
 /* ============ 普通聊天 ============ */
@@ -1110,7 +1130,8 @@ async function finishVoiceRecognition(recognition){
     return;
   }
   setVoiceStatus(`你说：${transcript}`);
-  await userSay(transcript);
+  if(inQuest && questInputHandler) await questInputHandler(transcript);
+  else await userSay(transcript);
 }
 
 async function stopVoiceRecording(sendAudio=true){
@@ -1313,9 +1334,16 @@ async function designQuest(quest){
 
 function renderQuestStep(step){
   if(!step || !step.type) return;
+  currentQuestStep = step;
+  clearQuestInput();
   const handlers = {
     narrate:renderNarrateStep,
     cards:renderCardsStep,
+    inquiry:renderInquiryStep,
+    choice:renderChoiceStep,
+    debate:renderDebateStep,
+    sort:renderSortStep,
+    create:renderCreateStep,
   };
   const fn = handlers[step.type];
   if(!fn){
@@ -1332,8 +1360,14 @@ async function advanceQuest(payload){
   questBusy = true;
   choicesEl.innerHTML = '';
   try{
-    const data = await postJson('/quest/step', {session:SID, action:'next', payload});
+    const data = await postJson('/quest/step', {
+      session:SID,
+      action:'next',
+      step_id:currentQuestStep&&currentQuestStep.step_id,
+      payload,
+    });
     if(data.done){
+      currentQuestStep = null;
       await finishAdventure();
     } else if(data.step){
       questStepIndex = data.step_index;
@@ -1349,7 +1383,37 @@ async function advanceQuest(payload){
   }
 }
 
+async function interactQuestStep(text){
+  if(questBusy || !currentQuestStep) return null;
+  questBusy = true;
+  try{
+    return await postJson('/quest/step', {
+      session:SID,
+      action:'interact',
+      step_id:currentQuestStep.step_id,
+      payload:{text},
+    });
+  }finally{
+    questBusy = false;
+  }
+}
+
+function setQuestInput(handler, placeholder){
+  questInputHandler = handler;
+  input.placeholder = placeholder || '写下你的想法…';
+  setInputVisible(true);
+  input.focus();
+}
+
+function clearQuestInput(){
+  questInputHandler = null;
+  input.value = '';
+  input.placeholder = '也可以打字告诉橙橙…';
+  if(inQuest) setInputVisible(false);
+}
+
 async function finishAdventure(){
+  clearQuestInput();
   const outcomeUi = currentOutcomeUi();
   sayQuest('🎉 我们走完了这次冒险！让我给你做一份探险报告……', {keep:true});
   await new Promise(r=>setTimeout(r,1500));
@@ -1383,6 +1447,174 @@ function renderCardsStep(step){
   feedRound = 1;
   cardsAskTurns = 0;
   renderCardsAskPhase(step);
+}
+
+function renderInquiryStep(step){
+  sayQuest(textHtml(step.prompt), {keep:true});
+  const ask = async text=>{
+    clearQuestInput();
+    sayQuest(`你问：${textHtml(text)}<br><br>橙橙正在想……`, {keep:true});
+    try{
+      const data = await interactQuestStep(text);
+      const choices = [];
+      if(data.can_continue){
+        choices.push({text:'💬 我再问一个', fn:()=>{
+          sayQuest(`还可以问 ${data.max_turns-data.turn} 次。你还想知道什么？`, {keep:true});
+          setQuestInput(ask, '问得越具体，橙橙越能帮上忙…');
+        }});
+      }
+      choices.push({text:'继续冒险 →', primary:true, fn:()=>advanceQuest({complete:true})});
+      sayQuest(textHtml(data.reply), {keep:true, choices});
+    }catch(error){
+      sayQuest(`这个问题刚才没有送到。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+        {text:'再问一次', primary:true, fn:()=>setQuestInput(ask, '写下你的问题…')},
+      ]});
+    }
+  };
+  setQuestInput(ask, '问得越具体，橙橙越能帮上忙…');
+}
+
+// ===== 积木：choice（选择）=====
+function renderChoiceStep(step){
+  sayQuest(textHtml(step.scenario), {keep:true, choices:(step.options||[]).map(opt=>({
+    text:textHtml(opt.text),
+    primary:opt.primary,
+    fn:()=>advanceQuest({choice:opt.option_id}),
+  }))});
+}
+
+function renderDebateStep(step){
+  sayQuest(`<div class="debate-stance"><b>橙橙的立场</b><br>${textHtml(step.stance)}</div>${textHtml(step.prompt)}`, {keep:true});
+  const argue = async text=>{
+    clearQuestInput();
+    sayQuest(`你说：${textHtml(text)}<br><br>橙橙正在想怎么回应……`, {keep:true});
+    try{
+      const data = await interactQuestStep(text);
+      const choices = [];
+      if(data.can_continue){
+        choices.push({text:'🎯 我还有理由', fn:()=>setQuestInput(argue, '用一个事实或理由说服橙橙…')});
+      }
+      choices.push({text:'结束辩论，继续 →', primary:true, fn:()=>advanceQuest({complete:true})});
+      sayQuest(textHtml(data.reply), {keep:true, choices});
+    }catch(error){
+      sayQuest(`刚才的理由没有送到。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+        {text:'再说一次', primary:true, fn:()=>setQuestInput(argue, '说出你的理由…')},
+      ]});
+    }
+  };
+  setQuestInput(argue, '用一个事实或理由说服橙橙…');
+}
+
+// ===== 积木：sort（分类）=====
+function renderSortStep(step){
+  sayQuest(textHtml(step.prompt), {keep:true});
+  choicesEl.innerHTML = '';
+  const area = document.createElement('div');
+  area.className = 'sort-area';
+  area.innerHTML = `
+    <div class="sort-buckets">
+      ${(step.buckets||[]).map(b=>`
+        <div class="sort-bucket" data-bucket="${textHtml(b.id)}">
+          <div class="bucket-label">${textHtml(b.label)}</div>
+        </div>
+      `).join('')}
+    </div>
+    <div class="sort-items" style="display:flex;flex-wrap:wrap;gap:var(--space-sm);justify-content:center;margin-top:var(--space-md);">
+      ${(step.items||[]).map((item,i)=>`
+        <button type="button" class="sort-item" draggable="true" data-item-id="${textHtml(item.item_id)}" data-index="${i}">${textHtml(item.text)}</button>
+      `).join('')}
+    </div>
+  `;
+  choicesEl.appendChild(area);
+
+  const classifications = {};
+  let dragged = null;
+  let selected = null;
+  const finishIfReady = ()=>{
+    if(Object.keys(classifications).length !== (step.items||[]).length) return;
+    sayQuest('你把所有线索都分好类了！分类标准会影响AI最后怎么判断。', {keep:true, choices:[
+      {text:'继续 →', primary:true, fn:()=>advanceQuest({classifications})},
+    ]});
+  };
+  const assignToBucket = (item, bucket)=>{
+    if(!item || !bucket) return;
+    classifications[item.dataset.itemId] = bucket.dataset.bucket;
+    item.classList.remove('selected');
+    bucket.appendChild(item);
+    selected = null;
+    finishIfReady();
+  };
+  area.querySelectorAll('.sort-item').forEach(item=>{
+    item.addEventListener('click', ()=>{
+      area.querySelectorAll('.sort-item').forEach(other=>other.classList.remove('selected'));
+      selected = item;
+      item.classList.add('selected');
+    });
+    item.addEventListener('dragstart', ()=>{
+      dragged = item;
+      item.classList.add('dragging');
+    });
+    item.addEventListener('dragend', ()=>{
+      item.classList.remove('dragging');
+      dragged = null;
+    });
+  });
+  area.querySelectorAll('.sort-bucket').forEach(bucket=>{
+    bucket.tabIndex = 0;
+    bucket.setAttribute('role', 'button');
+    bucket.setAttribute('aria-label', `分到${bucket.querySelector('.bucket-label').textContent}`);
+    bucket.addEventListener('click', event=>{
+      if(event.target.closest('.sort-item')) return;
+      assignToBucket(selected, bucket);
+    });
+    bucket.addEventListener('keydown', event=>{
+      if(event.key==='Enter' || event.key===' '){ event.preventDefault(); assignToBucket(selected, bucket); }
+    });
+    bucket.addEventListener('dragover', e=>{
+      e.preventDefault();
+      bucket.classList.add('drop-active');
+    });
+    bucket.addEventListener('dragleave', ()=>{
+      bucket.classList.remove('drop-active');
+    });
+    bucket.addEventListener('drop', e=>{
+      e.preventDefault();
+      bucket.classList.remove('drop-active');
+      if(dragged){
+        assignToBucket(dragged, bucket);
+      }
+    });
+  });
+}
+
+// ===== 积木：create（创作）=====
+function renderCreateStep(step){
+  sayQuest(textHtml(step.prompt), {keep:true});
+  choicesEl.innerHTML = '';
+  const compare = document.createElement('div');
+  compare.className = 'create-compare';
+  compare.innerHTML = `
+    <div class="create-ai-version">
+      <strong>橙橙的版本：</strong><br>${textHtml(step.ai_example)}
+    </div>
+    <div style="text-align:center;color:var(--color-muted);font-size:var(--text-sm);">👇 现在轮到你写你的版本了</div>
+  `;
+  choicesEl.appendChild(compare);
+  const create = async text=>{
+    clearQuestInput();
+    sayQuest(`你的版本：${textHtml(text)}<br><br>橙橙正在认真对比……`, {keep:true});
+    try{
+      const data = await interactQuestStep(text);
+      sayQuest(textHtml(data.reply), {keep:true, choices:[
+        {text:'收下这份作品，继续 →', primary:true, fn:()=>advanceQuest({complete:true})},
+      ]});
+    }catch(error){
+      sayQuest(`刚才的作品没有送到。<br><small>${textHtml(error.message)}</small>`, {keep:true, choices:[
+        {text:'再提交一次', primary:true, fn:()=>setQuestInput(create, step.placeholder)},
+      ]});
+    }
+  };
+  setQuestInput(create, step.placeholder);
 }
 
 function renderCardsAskPhase(step){
@@ -1740,7 +1972,19 @@ function poke(){
 }
 
 function send(){ const v=input.value; if(!v.trim())return; input.value=''; userSay(v); }
-input.addEventListener('keydown',e=>{ if(e.key==='Enter') send(); });
+function sendInput(){
+  const value=input.value.trim();
+  if(!value) return;
+  input.value='';
+  if(questInputHandler) questInputHandler(value);
+  else userSay(value);
+}
+input.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){
+    e.preventDefault();
+    sendInput();
+  }
+});
 micButton.addEventListener('click',event=>{
   if(voiceRecognition) stopVoiceRecording(true);
   else beginVoiceRecording(event);
