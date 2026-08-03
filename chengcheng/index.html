@@ -887,12 +887,10 @@ function renderChoices(list){
   });
   if(list.length){
     // 长回应会把新按钮挤到 stage 可视区之外。
-    // 等气泡和按钮完成布局后，把操作区滚到孩子眼前。
+    // 等气泡和按钮完成布局后直接到底；不用平滑动画，
+    // 避免长文本、语音状态更新或移动端布局中断滚动。
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      const reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      const choicesBottom=choicesEl.offsetTop+choicesEl.offsetHeight;
-      const targetTop=Math.max(0,choicesBottom-stage.clientHeight+16);
-      stage.scrollTo({top:targetTop,behavior:reduced?'auto':'smooth'});
+      if(inQuest) stage.scrollTop=stage.scrollHeight;
     }));
   }
 }

@@ -89,9 +89,8 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "// 显示/隐藏输入区", 1
         )[0]
         self.assertIn("requestAnimationFrame", render_choices)
-        self.assertIn("choicesEl.offsetTop+choicesEl.offsetHeight", render_choices)
-        self.assertIn("stage.scrollTo", render_choices)
-        self.assertIn("prefers-reduced-motion: reduce", render_choices)
+        self.assertIn("if(inQuest) stage.scrollTop=stage.scrollHeight", render_choices)
+        self.assertNotIn("behavior:'smooth'", render_choices)
 
     def test_child_ui_avoids_dark_blocks_and_mascot_status_overlay(self):
         self.assertNotIn('content:"橙橙在线"', self.html)
