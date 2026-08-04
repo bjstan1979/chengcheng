@@ -88,6 +88,7 @@ _SPEECH_CONFIG = _CONFIG.get('speech', {})
 _SPEECH_CLIENT = None
 _MAX_IDENTITY_REQUEST_BYTES = 800 * 1024
 _MAX_SPEECH_REQUEST_BYTES = 64 * 1024
+_MAX_QUEST_REQUEST_BYTES = 256 * 1024
 
 
 def get_identity_store():
@@ -611,13 +612,25 @@ QUESTS = {
     }
 }
 
-def llm(system, history, max_tokens=4000):
-    msgs = [{"role":"system","content":system}] + history
+def llm(system, history, max_tokens=4000, user_message=None):
+    """调用 LLM。child input 应通过 user_message 参数传递（user role），
+    不要拼进 system prompt，防止 prompt 注入绕过安全指令。"""
+    msgs = [{"role": "system", "content": system}] + list(history)
+    if user_message:
+        msgs.append({"role": "user", "content": str(user_message)[:2000]})
     r = requests.post(f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
         json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7},
         timeout=45)
-    return r.json()["choices"][0]["message"]["content"].strip()
+    r.raise_for_status()
+    data = r.json()
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("LLM returned no choices")
+    content = choices[0].get("message", {}).get("content")
+    if not content:
+        raise RuntimeError("LLM returned empty content")
+    return content.strip()
 
 
 MEMORY_SYSTEM = """
@@ -817,50 +830,6 @@ TOKENS_CSS = (_HERE.parent / 'tokens.css').read_text(encoding='utf-8')
 SESSIONS = {}
 
 
-def normalize_quest_design(qid, design):
-    """Normalize one generated design while keeping answer keys server-side."""
-    if not isinstance(design, dict):
-        raise ValueError("design must be an object")
-    opening = str(design.get("开场白") or "").strip()
-    raw_cards = design.get("卡片")
-    if not opening or not isinstance(raw_cards, list) or not raw_cards:
-        raise ValueError("design must include opening and cards")
-
-    cards = []
-    for raw_card in raw_cards:
-        if not isinstance(raw_card, dict):
-            continue
-        text = str(raw_card.get("内容") or "").strip()
-        if not text:
-            continue
-        icon = str(raw_card.get("图标") or "📎").strip() or "📎"
-        is_key = raw_card.get("关键", False)
-        if not isinstance(is_key, bool):
-            is_key = False
-        card_id = f"{qid}_card_{len(cards) + 1:02d}"
-        cards.append({
-            "card_id": card_id,
-            "text": text,
-            "icon": icon,
-            "is_key": is_key,
-        })
-    if not cards:
-        raise ValueError("design has no usable cards")
-    key_count = sum(1 for card in cards if card["is_key"])
-    key_ratio = key_count / len(cards)
-    if key_count < 2 or not 0.4 <= key_ratio <= 0.6:
-        raise ValueError("key card ratio must be 40%-60% with at least two key cards")
-    return {"opening": opening, "cards": cards}
-
-
-def public_quest_cards(cards):
-    """Return the child-facing card contract without answer-key metadata."""
-    return [
-        {"card_id": card["card_id"], "text": card["text"], "icon": card["icon"]}
-        for card in cards
-    ]
-
-
 def _find_cards_in_session(session):
     """Return cards for the active block; keep old-design fallback compatibility."""
     steps = session.get("steps") or []
@@ -891,6 +860,8 @@ def assess_card_selection(session, card_ids):
         raise ValueError("card_ids must be a list of strings")
 
     cards = _find_cards_in_session(session)
+    if not cards:
+        raise ValueError("no cards available in the current quest step")
     cards_by_id = {card["card_id"]: card for card in cards}
     unique_ids = list(dict.fromkeys(card_ids))
     unknown_ids = [card_id for card_id in unique_ids if card_id not in cards_by_id]
@@ -1536,13 +1507,30 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Access-Control-Allow-Headers','Content-Type')
         self.end_headers()
 
+    def _drain_body(self, content_length):
+        """Read and discard the request body so the client can finish sending."""
+        try:
+            remaining = max(0, int(content_length))
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except Exception:
+            pass
+
     def do_POST(self):
         try:
             n = int(self.headers.get('Content-Length', 0))
             if self.path.startswith('/api/identity/') and n > _MAX_IDENTITY_REQUEST_BYTES:
+                self._drain_body(n)
                 return self._send_identity_json(413, {'error': 'avatar image must not exceed 500K'})
             if self.path.startswith('/api/speech/') and n > _MAX_SPEECH_REQUEST_BYTES:
+                self._drain_body(n)
                 return self._send_speech_error(413, 'speech_text_too_long')
+            if not self.path.startswith('/api/') and n > _MAX_QUEST_REQUEST_BYTES:
+                self._drain_body(n)
+                return self._send(413, json.dumps({"error": "request body too large"}))
             if self.path == '/api/identity/logout' and n == 0:
                 body = {}
             else:
@@ -1825,7 +1813,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, json.dumps({"error":"no such quest"}, ensure_ascii=False))
         q = QUESTS[qid]
         SESSIONS[sid] = {"quest": qid, "stage": 0, "history": [], "footprints": []}
-        opening = quest_opening(q)
+        try:
+            opening = quest_opening(q)
+        except Exception:
+            opening = "（橙橙有点累了，稍后再开始冒险呀～）"
         st = q["stages"][0]
         total = len(q["stages"])
         self._send(200, json.dumps({
@@ -1837,7 +1828,7 @@ class H(BaseHTTPRequestHandler):
 
     def handle_quest_choose(self, body):
         sid = body.get('session', 'default')
-        choice_text = body.get('choice', '')
+        choice_text = str(body.get('choice', ''))[:500]
         if sid not in SESSIONS or 'quest' not in SESSIONS[sid]:
             return self._send(400, json.dumps({"error":"no active quest"}, ensure_ascii=False))
         st_idx = SESSIONS[sid]['stage']
@@ -1846,15 +1837,17 @@ class H(BaseHTTPRequestHandler):
         cur = stages[st_idx]
         # 找到孩子选的选项（含 value）
         chosen = next((o for o in cur["options"] if o["text"] == choice_text), None)
-        chosen_value = chosen["value"] if chosen else choice_text
+        chosen_value = chosen["value"] if chosen else "自由选择"
 
-        # 让大模型根据【任务目标+当前阶段引导+孩子的选择及其反映的思考】生成个性化回应
+        # 安全：child input 通过 user_message 传递，不拼进 system prompt
         ctx = (f"\n\n（你们正在进行的冒险任务目标：）{q['goal']}"
                f"\n\n（当前阶段你的引导目标：）{cur['guide']}"
-               f"\n\n（孩子刚才选择了：「{choice_text}」，这个选择反映的思考是：{chosen_value}）"
-               f"\n\n请以伙伴身份回应孩子的这个选择——如果他思考对了，肯定并强化这个思维点；如果他想偏了或选错了，温柔地引导他自己发现问题（不要说'你错了'，而是启发他）。然后自然过渡。简短、有伙伴感、2-3句。")
+               f"\n\n请以伙伴身份回应孩子的这个选择--如果他思考对了，肯定并强化这个思维点；如果他想偏了或选错了，温柔地引导他自己发现问题（不要说'你错了'，而是启发他）。然后自然过渡。简短、有伙伴感、2-3句。")
+        user_msg = f"我选择了：{choice_text}"
+        if chosen:
+            user_msg += f"\n（这个选择反映的思考是：{chosen_value}）"
         try:
-            reply = llm(SYSTEM + ctx, SESSIONS[sid]['history'])
+            reply = llm(SYSTEM + ctx, SESSIONS[sid]['history'], user_message=user_msg)
         except Exception:
             reply = "（橙橙有点累了，稍后再继续我们的冒险呀～）"
 
@@ -1898,7 +1891,12 @@ class H(BaseHTTPRequestHandler):
     def handle_quest_feed(self, body):
         """孩子喂数据给橙橙，橙橙根据给的数据做预测并诚实反应。"""
         sid = body.get('session', 'default')
-        round_num = body.get('round', 1)   # 第几轮（1=初猜，2=修正后）
+        try:
+            round_num = int(body.get('round', 1))
+            if round_num < 1:
+                round_num = 1
+        except (TypeError, ValueError):
+            round_num = 1
         session = SESSIONS.get(sid)
         if not session or "steps" not in session:
             return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
@@ -1917,17 +1915,17 @@ class H(BaseHTTPRequestHandler):
         ctx = (f"\n\n（你们正在玩「{theme['theme']}」任务。）"
                f"\n任务背景：{theme['background']}"
                f"\n任务目标：{theme['goal']}"
-               f"\n\n孩子喂给你这些数据线索：{('、'.join(selected_text)) if selected_text else '（什么都没给）'}"
                f"\n\n【最重要】你要像一个真实的AI一样工作：孩子喂给你什么，你就忠实地用这些数据去分析和预测，绝不主动告诉孩子'这个数据没用'或'你喂错了'。AI不会替人判断数据好坏，它只会处理人给的任何东西。"
                f"\n\n所以，请你："
                f"\n- 不管孩子喂的是什么，你都要【认真地、一本正经地】只用这些数据做出一个适合当前任务的明确结果。"
                f"\n- 如果数据和任务无关，你的结果就可以荒谬、跑题，但不要解释或说破原因。"
                f"\n- 只输出任务结果本身，不要点评数据好不好。把'这个结果靠不靠谱'的判断，完全留给孩子自己去发现。"
                f"\n\n这是第{round_num}轮。简洁地给出你的预测结果，就像AI忠实处理输入那样。2-3句。")
+        user_msg = f"我喂给你的数据线索：{('、'.join(selected_text)) if selected_text else '（什么都没给）'}"
         reply = None
         for _attempt in range(2):  # 超时重试一次
             try:
-                reply = llm(SYSTEM + ctx, [], max_tokens=200)
+                reply = llm(SYSTEM + ctx, [], max_tokens=2000, user_message=user_msg)
                 break
             except Exception:
                 reply = None
@@ -1966,14 +1964,13 @@ class H(BaseHTTPRequestHandler):
                f"\n任务背景：{theme['background']}"
                f"\n任务目标：{theme['goal']}"
                f"\n\n桌面上摆着这些卡片：{cards_text}"
-               f"\n\n孩子问你：「{question}」"
                f"\n\n你是一个忠实的伙伴。孩子可以在喂给你之前问你关于卡片内容的问题。请根据问题给提示："
                f"\n- 可以解释卡片上说的是什么意思、跟任务有没有关系。"
                f"\n- 但不要直接告诉孩子'哪张是关键卡'或'哪张没用'。"
                f"\n- 如果孩子问的是'哪张有用'，引导他自己想'什么信息对解决这个问题有帮助'。"
                f"\n简短、自然、像伙伴一样。2-3句。")
         try:
-            reply = llm(SYSTEM + ctx, [], max_tokens=200)
+            reply = llm(SYSTEM + ctx, [], max_tokens=200, user_message=f"我问他：{question}")
         except Exception:
             reply = "嗯……这个我也说不太准，你自己判断判断？"
         self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
@@ -1982,7 +1979,7 @@ class H(BaseHTTPRequestHandler):
     def handle_quest_apply(self, body):
         """孩子采纳结果后，根据服务端保存的数据质量生成现实后果。"""
         sid = body.get('session', 'default')
-        prediction = body.get('prediction', '')   # 橙橙之前的预测
+        prediction = str(body.get('prediction', ''))[:2000]   # 橙橙之前的预测
         session = SESSIONS.get(sid)
         if not session or "steps" not in session:
             return self._send(400, json.dumps({"error":"no active dynamic quest"}, ensure_ascii=False))
@@ -2026,18 +2023,20 @@ class H(BaseHTTPRequestHandler):
                f"\n不靠谱时的场景方向：{outcome['failure']}"
                f"\n可自然使用的场景元素：{'、'.join(outcome['keywords'])}"
                f"\n真相揭示方式：{outcome['truth_reveal_hint']}"
-               f"\n\n孩子和你（橙橙）之前做出了这个结果：「{prediction}」"
-               f"\n孩子喂给你的数据是：{('、'.join(selected_text)) if selected_text else '无'}"
                f"\n（内部参考：这份数据{'是齐全且相关的，预测靠谱' if data_good else '不齐全或混入了无关数据，预测不靠谱'}。）"
                f"\n\n现在，这个结果真的在任务对应的现实场景中被采用了。请你（橙橙）以讲故事的方式描述之后发生的事："
                f"\n- 如果结果靠谱：让它切实帮助解决当前任务中的问题。"
                f"\n- 如果结果不靠谱：让错误或遗漏带来具体后果，问题没有真正解决。"
                f"\n- 只展示现实里发生了什么以及可观察的原因，不说孩子选错了哪张卡，也不公布正确卡片。"
                f"\n\n请生成真实、有细节、每次不太一样的现实后果。最后温柔地问孩子：'你觉得，我们这次真的解决问题了吗？'。3-5句。")
+        user_msg = (
+            f"之前的结果：{prediction}\n"
+            f"喂给你的数据：{('、'.join(selected_text)) if selected_text else '无'}"
+        )
         reply=None
         for _ in range(2):
             try:
-                reply = llm(SYSTEM+ctx, [], max_tokens=280); break
+                reply = llm(SYSTEM+ctx, [], max_tokens=280, user_message=user_msg); break
             except Exception: reply=None
         if reply is None:
             reply = "过了一阵子，现实世界真的有了变化……（橙橙有点累，稍后再看结果呀）"
@@ -2088,8 +2087,16 @@ class H(BaseHTTPRequestHandler):
         try:
             if session.get("step_index", 0) < len(session.get("steps", [])):
                 raise ValueError("quest steps are not complete")
-            if len(card_journeys) == 1 and card_journeys[0].get("attempts"):
-                journey = card_journeys[0]
+            completed_journeys = [
+                j for j in card_journeys
+                if j.get("attempts") and j.get("completed")
+            ]
+            active_journeys = [
+                j for j in card_journeys
+                if j.get("attempts") and not j.get("completed")
+            ]
+            if len(active_journeys) == 1:
+                journey = active_journeys[0]
                 attempt = _current_attempt(journey)
                 can_complete = (
                     attempt["reality_judgment"] is not None
@@ -2099,6 +2106,8 @@ class H(BaseHTTPRequestHandler):
                     raise ValueError("journey cannot be completed yet")
                 journey["completed"] = True
                 report = build_journey_report(journey, session["theme"])
+            elif len(active_journeys) == 0 and not completed_journeys:
+                raise ValueError("no card activity to report")
             else:
                 report = build_block_quest_report(session)
         except ValueError as exc:
