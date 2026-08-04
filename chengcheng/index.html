@@ -1849,8 +1849,7 @@ async function kidJudges(thinksGood){
 }
 
 async function applyToReality(prediction){
-  if(questBusy) return;
-  questBusy=true;
+  // 注意：applyToReality 由 kidJudges 内部调用，questBusy 已被持有，不再检查
   const outcomeUi = currentOutcomeUi();
   sayQuest(`${textHtml(outcomeUi.apply_intro)}<br><br>⏳ 过了一阵子……`, {keep:true});
   try{
