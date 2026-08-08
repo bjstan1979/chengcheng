@@ -743,27 +743,113 @@ MEMORY_TOOLS = [
 ]
 
 
+# ============ 长期记忆语义向量（老肖/2026-08-09）============
+# 用硅基流动 Qwen3-Embedding-4B(多语言)给长期记忆存向量,关键词召回不足时向量兜底。
+_EMBEDDING_BASE = "https://api.siliconflow.cn/v1"
+_EMBEDDING_KEY = "sk-cvcksictpijmwlwntyqtwisaaaykybyuqsfqjsdjbwhcbeet"
+_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
+_embedding_sem = threading.Lock()
+
+
+def _embed_text_ai(text: str) -> list[float] | None:
+    """调用硅基流动 embedding API 返回向量；失败返回 None。"""
+    try:
+        with _embedding_sem:
+            r = requests.post(
+                f"{_EMBEDDING_BASE}/embeddings",
+                headers={"Authorization": f"Bearer {_EMBEDDING_KEY}",
+                         "Content-Type": "application/json"},
+                json={"model": _EMBEDDING_MODEL, "input": [str(text)[:1800]],
+                      "encoding_format": "float"},
+                timeout=30,
+            )
+            r.raise_for_status()
+            data = r.json().get("data") or []
+            if not data:
+                return None
+            vec = data[0].get("embedding")
+            return [float(v) for v in vec] if vec else None
+    except Exception:
+        return None
+
+
+def _store_embedding_async(store, memory_id: str, text: str):
+    """异步为一条记忆计算并存储向量。失败静默。"""
+    def _run():
+        try:
+            vec = _embed_text_ai(text)
+            if vec:
+                store.store_memory_embedding(memory_id, text=text, embedding=vec)
+        except Exception:
+            pass
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _memory_embedding_text(memory: dict) -> str:
+    """一条记忆生成 embedding 用的文本（分类+摘要或安全策略）。"""
+    if memory.get("memory_type") == "safety":
+        return f"{memory.get('risk_category','')} {memory.get('support_strategy','')}".strip()
+    return f"{memory.get('category','')} {memory.get('summary','')}".strip()
+
+
+def _embed_query_ai(query: str) -> list[float] | None:
+    """查询串向量化，供向量兜底召回。失败返回 None。"""
+    return _embed_text_ai(query)
+
+
+def _vector_recall_fallback(store, child_id, query, keyword_results):
+    """关键词召回不足时，用向量补召回语义相近的记忆。出去重后返回补充项。"""
+    try:
+        if len(keyword_results) >= 3:
+            return []
+        qvec = _embed_query_ai(query)
+        if not qvec:
+            return []
+        vec_results = store.vector_recall_memories(
+            child_id, query_embedding=qvec, limit=5
+        )
+        have_ids = {m.get("memory_id") for m in keyword_results}
+        missing = [m for m in vec_results if m.get("memory_id") not in have_ids]
+        return missing
+    except Exception:
+        return []
+
+
 def execute_memory_tool(store, child_id, name, arguments):
     if not isinstance(arguments, dict):
         raise ValidationError("tool arguments must be an object")
     if name == "recall_memories":
-        return {"memories": store.recall_memories(child_id, query=arguments.get("query", ""))}
+        query = arguments.get("query", "")
+        results = store.recall_memories(child_id, query=query)
+        extra = _vector_recall_fallback(store, child_id, query, results)
+        combined = results + extra
+        # 去重（按 memory_id）
+        seen, merged = set(), []
+        for m in combined:
+            mid = m.get("memory_id")
+            if mid and mid not in seen:
+                seen.add(mid)
+                merged.append(m)
+        return {"memories": merged}
     if name == "remember_important":
-        return {
-            "memory": store.remember_important(
-                child_id,
-                category=arguments.get("category"),
-                summary=arguments.get("summary"),
-            )
-        }
+        mem = store.remember_important(
+            child_id,
+            category=arguments.get("category"),
+            summary=arguments.get("summary"),
+        )
+        _store_embedding_async(store, mem.get("memory_id"), _memory_embedding_text(mem))
+        return {"memory": mem}
     if name == "remember_safety_support":
-        return {
-            "memory": store.remember_safety_support(
-                child_id,
-                risk_category=arguments.get("risk_category"),
-                support_strategy=arguments.get("support_strategy"),
-            )
-        }
+        mem = store.remember_safety_support(
+            child_id,
+            risk_category=arguments.get("risk_category"),
+            support_strategy=arguments.get("support_strategy"),
+        )
+        _store_embedding_async(store, mem.get("memory_id"), _memory_embedding_text(mem))
+        return {"memory": mem}
     if name == "update_important_memory":
         return {
             "memory": store.update_important_memory(

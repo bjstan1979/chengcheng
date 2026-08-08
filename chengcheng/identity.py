@@ -7,6 +7,7 @@ import hmac
 import os
 import re
 import secrets
+import struct
 import sqlite3
 import time
 import uuid
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -314,6 +315,25 @@ class IdentityStore:
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (5, int(time.time())),
+                )
+                version = 5
+
+            if version < 6:
+                # 长期记忆的语义向量表（用于关键词召回不足时的向量兜底）
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS memory_embeddings (
+                        memory_id TEXT PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                        child_id TEXT NOT NULL,
+                        embedding BLOB NOT NULL,
+                        dim INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (6, int(time.time())),
                 )
         self._secure_database_files()
 
@@ -955,6 +975,86 @@ class IdentityStore:
             summary=None,
             support_strategy=selected_strategy,
         )
+
+    def store_memory_embedding(
+        self, memory_id: str, *, text: str, embedding: list[float]
+    ) -> None:
+        """把一个长期记忆的语义向量存入 memory_embeddings 表。"""
+        if not text or not embedding:
+            return
+        blob = struct.pack(f"{len(embedding)}f", *embedding)
+        now = int(time.time())
+        with self._connect() as conn:
+            # 先查 memory_id 属于哪个 child
+            row = conn.execute(
+                "SELECT child_id FROM long_term_memories WHERE id = ?", (str(memory_id or ""),)
+            ).fetchone()
+            if row is None:
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO memory_embeddings(memory_id, child_id, embedding, dim, updated_at)
+                VALUES(?, ?, ?, ?, ?)
+                ON CONFLICT(memory_id) DO UPDATE SET
+                    embedding = excluded.embedding,
+                    dim = excluded.dim,
+                    updated_at = excluded.updated_at
+                """,
+                (memory_id, row["child_id"], sqlite3.Binary(blob), len(embedding), now),
+            )
+        self._secure_database_files()
+
+    def vector_recall_memories(
+        self, child_id: str, *, query_embedding: list[float], limit: int = 5
+    ) -> list[dict]:
+        """基于余弦相似度召回语义相近的长期记忆（向量兜底）。
+
+        只返回已有向量、且与 query 超过阈值相关的结果，降序。
+        """
+        if not query_embedding:
+            return []
+        memory_limit = max(1, min(int(limit), 20))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.memory_type, m.category, m.summary,
+                       m.support_strategy, e.embedding, e.dim
+                FROM long_term_memories m
+                JOIN memory_embeddings e ON e.memory_id = m.id
+                WHERE m.child_id = ? AND m.status = 'active' AND e.child_id = ?
+                """,
+                (str(child_id or ""), str(child_id or "")),
+            ).fetchall()
+        q = list(map(float, query_embedding))
+        scored = []
+        for row in rows:
+            dim = row["dim"]
+            vec = struct.unpack(f"{dim}f", row["embedding"])
+            if len(vec) != len(q):
+                continue
+            # 余弦相似度
+            dot = sum(a * b for a, b in zip(q, vec))
+            nq = (sum(a * a for a in q) ** 0.5) or 1.0
+            nv = (sum(a * a for a in vec) ** 0.5) or 1.0
+            sim = dot / (nq * nv)
+            if sim > 0.30:  # 阈值，过滤无关
+                scored.append((sim, row))
+        scored.sort(key=lambda x: -x[0])
+        return [self._memory_dict_pair(row) for _, row in scored[:memory_limit]]
+
+    @staticmethod
+    def _memory_dict_pair(row: sqlite3.Row) -> dict:
+        result = {
+            "memory_id": row["id"],
+            "memory_type": row["memory_type"],
+            "status": "active",
+            "category": row["category"],
+            "summary": row["summary"],
+            "support_strategy": row["support_strategy"],
+        }
+        return result
+
 
     @staticmethod
     def _search_terms(query: str) -> list[str]:
