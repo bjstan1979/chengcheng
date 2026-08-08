@@ -801,6 +801,9 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
         tool_calls = message.get("tool_calls") or []
         if not tool_calls:
             content = str(message.get("content") or "").strip()
+            # 过滤 reasoning 模型的 <think> 标签
+            import re as _re
+            content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
             if content:
                 return content
             raise RuntimeError("memory chat returned no content")
