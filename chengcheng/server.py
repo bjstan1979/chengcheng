@@ -3,7 +3,7 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import base64, json, os, requests, sys
+import base64, json, os, requests, sys, threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -778,6 +778,120 @@ def execute_memory_tool(store, child_id, name, arguments):
             "memory": store.archive_memory(child_id, arguments.get("memory_id"))
         }
     raise ValidationError("unknown memory tool")
+
+
+# ============ 滚动淘汰前 异步记忆抢救（老肖/2026-08-09）============
+# 背景：hot_context_messages 只保留最近 limit 条，旧的直接 DELETE 丢弃。
+# 这会漏掉"孩子提到但没被橙橙主动记录"的长期信息（如养了仓鼠球球、
+# 被同学孤立等）。方案：当一批对话即将被滚动淘汰时，异步让 LLM 分拣，
+# 把值得长期记忆的事实抢救进 long_term_memories。
+# 关键：只在"满了要删一批"时触发一次（不是每轮），且异步不阻塞回复。
+_PROMPT_PRUNE_SEED = "橙橙，帮我抢救一下这段对话里值得长期记住的"
+
+
+def _extract_memories_from_pruned(
+    store, child_id, pruned_history, recent_turn
+):
+    """在滚动淘汰前，异步抽取值得长期记忆的事实并写入记忆库。"""
+    try:
+        if not pruned_history and not recent_turn:
+            return
+        # 构造输入：被淘汰的旧对话 + 最新一轮
+        texts = []
+        for m in (pruned_history + recent_turn):
+            who = "孩子" if m.get("role") == "user" else "橙橙"
+            texts.append(f"{who}：{str(m.get('content', ''))[:500]}")
+        source = "\n".join(texts)[:6000]
+
+        categories = "、".join(NORMAL_MEMORY_CATEGORIES)
+        safety_risks = "、".join(SAFETY_RISK_CATEGORIES)
+        support_strats = "、".join(SAFETY_SUPPORT_STRATEGIES)
+        extract_prompt = (
+            "请阅读下面的孩子与AI陪伴的对话片段，找出其中**值得长期记住的事实**。\n"
+            "只提取符合以下条件的：\n"
+            "- 孩子的稳定偏好、兴趣、喜欢/害怕的东西（如宠物名字、爱好、食物）\n"
+            "- 重要的家庭/社交关系事实（家庭成员、朋友、被孤立、被欺凌等）\n"
+            "- 孩子经历的重要意义事件（成绩、获奖、转学、重大变化）\n"
+            "- 孩子的性格优点、优势、希望被怎样对待\n"
+            "不要提取：客套话、一时情绪、正在进行的任务细节、橙橙自己的话。\n"
+            "\n"
+            "如果发现**具体安全风险**（自伤、霸凌、性伤害、虐待、忽视、网络诱骗、\n"
+            "家庭暴力、目睹暴力等），必须放进 safety 数组走安全通道。\n"
+            "普通的短暂难过或生气**不是**安全风险。\n"
+            "\n"
+            f"普通记忆类别（category 用其中一个）：{categories}\n"
+            f"安全风险类别（risk_category 用其中一个）：{safety_risks}\n"
+            f"支持策略（support_strategy 用其中一个）：{support_strats}\n"
+            "\n"
+            "严格输出 JSON，不要任何其他文字，格式：\n"
+            '{"normal":[{"category":"xx","summary":"xx"},...],'
+            '"safety":[{"risk_category":"xx","support_strategy":"xx"},...]}\n'
+            "没有就输出空数组：{\"normal\":[],\"safety\":[]}\n\n"
+            f"对话：\n{source}"
+        )
+
+        # 用独立的低毒次调用（不经过橙橙人格，纯粹抽取）
+        import re as _re
+        resp = requests.post(
+            f"{BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+            json={
+                "model": MODEL,
+                "messages": [{"role": "user", "content": extract_prompt}],
+                "max_tokens": 800,
+                "temperature": 0.2,
+                "thinking": {"type": "disabled"},
+            },
+            timeout=45,
+        )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"] or ""
+        content = _re.sub(r"<think>.*?</think>", "", content, flags=_re.DOTALL).strip()
+        # 提取 JSON
+        m = _re.search(r"\{[\s\S]*\}", content)
+        if not m:
+            return
+        parsed = json.loads(m.group(0))
+    except Exception as exc:
+        print(f"[memory-prune] 抽取失败: {exc}", flush=True)
+        return
+
+    # 写入记忆库
+    try:
+        for mem in parsed.get("normal", [])[:5]:
+            cat = str(mem.get("category", "")).strip()
+            summary = str(mem.get("summary", "")).strip()
+            if cat in NORMAL_MEMORY_CATEGORIES and summary:
+                execute_memory_tool(
+                    store, child_id, "remember_important",
+                    {"category": cat, "summary": summary},
+                )
+        for safe in parsed.get("safety", [])[:3]:
+            rc = str(safe.get("risk_category", "")).strip()
+            ss = str(safe.get("support_strategy", "")).strip()
+            if rc in SAFETY_RISK_CATEGORIES and ss in SAFETY_SUPPORT_STRATEGIES:
+                execute_memory_tool(
+                    store, child_id, "remember_safety_support",
+                    {"risk_category": rc, "support_strategy": ss},
+                )
+    except Exception as exc:
+        print(f"[memory-prune] 写入失败: {exc}", flush=True)
+
+
+def _async_prune_memories(store, child_id, pruned_history, recent_turn):
+    """后台启动记忆抢救，不阻塞主线程。"""
+    try:
+        t = threading.Thread(
+            target=_extract_memories_from_pruned,
+            args=(store, child_id, pruned_history, recent_turn),
+            daemon=True,
+        )
+        t.start()
+    except Exception:
+        pass  # 抢救失败不影响对话
+
+
+
 
 
 def chat_with_memory(system, history, store, child_id, max_tokens=240):
@@ -1755,7 +1869,18 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
         if child_id:
-            get_identity_store().append_hot_context_turn(
+            # 滚动淘汰前的记忆抢救（老肖/2026-08-09）：ctx 已满 limit、即将滚动剔除旧数据时，异步抢救重要事实
+            store = get_identity_store()
+            try:
+                now_ctx = store.load_hot_context(
+                    child_id, limit=_HOT_CONTEXT_LIMIT
+                ) + [{"role": "user", "content": user}]
+                # 当前热上下文已满 → 追加这轮后会有旧数据被滚动删除 → 触发抢救
+                if len(store.load_hot_context(child_id, limit=_HOT_CONTEXT_LIMIT)) >= _HOT_CONTEXT_LIMIT:
+                    _async_prune_memories(store, child_id, now_ctx, [])
+            except Exception:
+                pass  # 抢救失败不影响对话
+            store.append_hot_context_turn(
                 child_id,
                 user,
                 reply,

@@ -748,6 +748,28 @@ class IdentityStore:
             ).fetchall()
         return [{"role": row["role"], "content": row["content"]} for row in rows]
 
+    def get_hot_context_excess(self, child_id: str, *, limit: int = 20) -> list[dict]:
+        """返回超过 limit 数量、即将被滚动淘汰的旧对话（用于异步记忆抽取抢救）。
+        子查询需包含 id 排序依据。"""
+        message_limit = max(2, min(int(limit), 100))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content
+                FROM (
+                    SELECT id, role, content
+                    FROM hot_context_messages
+                    WHERE child_id = ?
+                    ORDER BY id DESC
+                    LIMIT -1 OFFSET ?
+                )
+                ORDER BY id
+                """,
+                (str(child_id or ""), message_limit),
+            ).fetchall()
+        return [{"role": row["role"], "content": row["content"]} for row in rows]
+
+
     def append_hot_context_turn(
         self,
         child_id: str,
