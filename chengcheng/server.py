@@ -630,7 +630,12 @@ def llm(system, history, max_tokens=4000, user_message=None):
     content = choices[0].get("message", {}).get("content")
     if not content:
         raise RuntimeError("LLM returned empty content")
-    return content.strip()
+    # MiniMax-M3 等 reasoning 模型会输出 <think>...</think> 推理过程，需要过滤
+    import re as _re
+    content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
+    if not content:
+        raise RuntimeError("LLM returned only think tags, no actual content")
+    return content
 
 
 MEMORY_SYSTEM = """
