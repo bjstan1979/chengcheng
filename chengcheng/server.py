@@ -620,7 +620,7 @@ def llm(system, history, max_tokens=4000, user_message=None):
         msgs.append({"role": "user", "content": str(user_message)[:2000]})
     r = requests.post(f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
-        json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7},
+        json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7, "thinking": {"type": "disabled"}},
         timeout=45)
     r.raise_for_status()
     data = r.json()
@@ -791,6 +791,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                 "messages": messages,
                 "max_tokens": max_tokens,
                 "temperature": 0.7,
+                "thinking": {"type": "disabled"},
                 "tools": MEMORY_TOOLS,
                 "tool_choice": "auto",
             },
