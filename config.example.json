@@ -29,5 +29,31 @@
     "transcription_language": "zh-CN",
     "transcription_timeout_seconds": 30
   },
-  "quest_log": "chengcheng/quest_generation_log.jsonl"
+  "quest_log": "chengcheng/quest_generation_log.jsonl",
+  "embedding": {
+    "base_url": "https://api.siliconflow.cn/v1",
+    "api_key": "YOUR_EMBEDDING_API_KEY_HERE",
+    "model": "Qwen/Qwen3-Embedding-4B"
+  },
+  "mmx": {
+    "command": "mmx",
+    "search_enabled": true,
+    "search_timeout_seconds": 30,
+    "image_enabled": true,
+    "image_model": "image-01",
+    "image_timeout_seconds": 180,
+    "vision_enabled": true,
+    "vision_timeout_seconds": 90,
+    "music_enabled": true,
+    "music_model": "music-3.0",
+    "music_timeout_seconds": 240
+  },
+  "media": {
+    "directory": "chengcheng/generated_media",
+    "max_active_jobs": 4,
+    "max_active_jobs_per_child": 1,
+    "max_image_bytes": 12582912,
+    "max_audio_bytes": 25165824,
+    "max_stored_images": 100
+  }
 }

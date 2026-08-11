@@ -41,6 +41,21 @@ try:
         GoogleSpeechTranscriber,
         MmxSpeechClient,
     )
+    from .mmx_media import (
+        MmxError,
+        MmxImageClient,
+        MmxMusicClient,
+        MmxNotConfiguredError,
+        MmxSearchClient,
+        MmxValidationError,
+        MmxVisionClient,
+    )
+    from .media_jobs import (
+        MediaJobAuthorizationError,
+        MediaJobBusyError,
+        MediaJobManager,
+        MediaJobNotFoundError,
+    )
 except ImportError:
     from identity import (
         AlreadyInitializedError,
@@ -63,6 +78,21 @@ except ImportError:
         SpeechNoMatchError,
         GoogleSpeechTranscriber,
         MmxSpeechClient,
+    )
+    from mmx_media import (
+        MmxError,
+        MmxImageClient,
+        MmxMusicClient,
+        MmxNotConfiguredError,
+        MmxSearchClient,
+        MmxValidationError,
+        MmxVisionClient,
+    )
+    from media_jobs import (
+        MediaJobAuthorizationError,
+        MediaJobBusyError,
+        MediaJobManager,
+        MediaJobNotFoundError,
     )
 
 def _load_config():
@@ -91,6 +121,19 @@ _IDENTITY_STORE = None
 _SPEECH_CONFIG = _CONFIG.get('speech', {})
 _SPEECH_CLIENT = None
 _SPEECH_TRANSCRIBER = None
+_MMX_CONFIG = _CONFIG.get('mmx', {})
+_MMX_SEARCH_CLIENT = None
+_MMX_IMAGE_CLIENT = None
+_MMX_VISION_CLIENT = None
+_MMX_MUSIC_CLIENT = None
+_MEDIA_CONFIG = _CONFIG.get('media', {})
+_MEDIA_JOB_MANAGER = None
+_media_directory_value = _MEDIA_CONFIG.get(
+    'directory', 'chengcheng/generated_media'
+)
+_MEDIA_DIRECTORY = Path(_media_directory_value).expanduser()
+if not _MEDIA_DIRECTORY.is_absolute():
+    _MEDIA_DIRECTORY = (_HERE.parent / _MEDIA_DIRECTORY).resolve()
 _MAX_IDENTITY_REQUEST_BYTES = 800 * 1024
 _MAX_SPEECH_REQUEST_BYTES = 64 * 1024
 _MAX_SPEECH_CLIENT_EVENT_BYTES = 4 * 1024
@@ -101,6 +144,7 @@ _SPEECH_CLIENT_EVENTS = frozenset({
     'media_primary', 'vad_speech', 'recording_stop',
 })
 _MAX_SPEECH_AUDIO_BYTES = 4 * 1024 * 1024
+_MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
 _MAX_QUEST_REQUEST_BYTES = 256 * 1024
 
 
@@ -146,6 +190,76 @@ def get_speech_transcriber():
             timeout=_SPEECH_CONFIG.get('transcription_timeout_seconds', 30),
         )
     return _SPEECH_TRANSCRIBER
+
+
+def get_mmx_search_client():
+    global _MMX_SEARCH_CLIENT
+    if _MMX_SEARCH_CLIENT is None:
+        if not _MMX_CONFIG.get('search_enabled', False):
+            raise MmxNotConfiguredError('mmx web search is disabled')
+        _MMX_SEARCH_CLIENT = MmxSearchClient(
+            command=_MMX_CONFIG.get('command', 'mmx'),
+            timeout=_MMX_CONFIG.get('search_timeout_seconds', 30),
+        )
+    return _MMX_SEARCH_CLIENT
+
+
+def get_mmx_image_client():
+    global _MMX_IMAGE_CLIENT
+    if _MMX_IMAGE_CLIENT is None:
+        if not _MMX_CONFIG.get('image_enabled', False):
+            raise MmxNotConfiguredError('mmx image generation is disabled')
+        _MMX_IMAGE_CLIENT = MmxImageClient(
+            command=_MMX_CONFIG.get('command', 'mmx'),
+            model=_MMX_CONFIG.get('image_model', 'image-01'),
+            timeout=_MMX_CONFIG.get('image_timeout_seconds', 180),
+        )
+    return _MMX_IMAGE_CLIENT
+
+
+def get_mmx_vision_client():
+    global _MMX_VISION_CLIENT
+    if _MMX_VISION_CLIENT is None:
+        if not _MMX_CONFIG.get('vision_enabled', False):
+            raise MmxNotConfiguredError('mmx vision is disabled')
+        _MMX_VISION_CLIENT = MmxVisionClient(
+            command=_MMX_CONFIG.get('command', 'mmx'),
+            timeout=_MMX_CONFIG.get('vision_timeout_seconds', 90),
+        )
+    return _MMX_VISION_CLIENT
+
+
+def get_mmx_music_client():
+    global _MMX_MUSIC_CLIENT
+    if _MMX_MUSIC_CLIENT is None:
+        if not _MMX_CONFIG.get('music_enabled', False):
+            raise MmxNotConfiguredError('mmx music is disabled')
+        _MMX_MUSIC_CLIENT = MmxMusicClient(
+            command=_MMX_CONFIG.get('command', 'mmx'),
+            model=_MMX_CONFIG.get('music_model', 'music-3.0'),
+            timeout=_MMX_CONFIG.get('music_timeout_seconds', 240),
+        )
+    return _MMX_MUSIC_CLIENT
+
+
+def get_media_job_manager():
+    global _MEDIA_JOB_MANAGER
+    if _MEDIA_JOB_MANAGER is None:
+        _MEDIA_JOB_MANAGER = MediaJobManager(
+            _MEDIA_DIRECTORY,
+            image_client=get_mmx_image_client(),
+            music_client=get_mmx_music_client() if _MMX_CONFIG.get('music_enabled', False) else None,
+            max_active_total=_MEDIA_CONFIG.get('max_active_jobs', 4),
+            max_active_per_child=_MEDIA_CONFIG.get(
+                'max_active_jobs_per_child', 1
+            ),
+            max_asset_bytes=_MEDIA_CONFIG.get(
+                'max_image_bytes', 12 * 1024 * 1024
+            ),
+            max_stored_images=_MEDIA_CONFIG.get('max_stored_images', 100),
+            max_audio_bytes=_MEDIA_CONFIG.get('max_audio_bytes', 24 * 1024 * 1024),
+        )
+    return _MEDIA_JOB_MANAGER
 
 
 def decode_avatar_image(body):
@@ -771,17 +885,83 @@ MEMORY_TOOLS = [
     },
 ]
 
+MMX_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "搜索互联网并返回网页标题、摘要、链接和日期。",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_image",
+            "description": "根据文字描述生成一张图片，完成后展示给孩子。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string"},
+                    "aspect_ratio": {
+                        "type": "string",
+                        "enum": ["1:1", "16:9", "9:16", "4:3", "3:4"],
+                    },
+                },
+                "required": ["prompt"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_song",
+            "description": "根据音乐风格和歌词生成一首原创歌曲，完成后展示播放器给孩子。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string"},
+                    "lyrics": {"type": "string"},
+                    "title": {"type": "string"},
+                },
+                "required": ["prompt", "lyrics"],
+                "additionalProperties": False,
+            },
+        },
+    },
+]
+
+CHAT_TOOLS = MEMORY_TOOLS + MMX_TOOLS
+
 
 # ============ 长期记忆语义向量（老肖/2026-08-09）============
 # 用硅基流动 Qwen3-Embedding-4B(多语言)给长期记忆存向量,关键词召回不足时向量兜底。
-_EMBEDDING_BASE = "https://api.siliconflow.cn/v1"
-_EMBEDDING_KEY = "sk-cvcksictpijmwlwntyqtwisaaaykybyuqsfqjsdjbwhcbeet"
-_EMBEDDING_MODEL = "Qwen/Qwen3-Embedding-4B"
+_EMBEDDING_CONFIG = _CONFIG.get("embedding", {})
+_EMBEDDING_BASE = str(
+    _EMBEDDING_CONFIG.get("base_url", "https://api.siliconflow.cn/v1")
+).rstrip("/")
+_EMBEDDING_KEY = str(
+    os.environ.get(
+        "CHENGCHENG_EMBEDDING_API_KEY",
+        _EMBEDDING_CONFIG.get("api_key", ""),
+    )
+).strip()
+_EMBEDDING_MODEL = str(
+    _EMBEDDING_CONFIG.get("model", "Qwen/Qwen3-Embedding-4B")
+).strip()
 _embedding_sem = threading.Lock()
 
 
 def _embed_text_ai(text: str) -> list[float] | None:
     """调用硅基流动 embedding API 返回向量；失败返回 None。"""
+    if not _EMBEDDING_KEY:
+        return None
     try:
         with _embedding_sem:
             r = requests.post(
@@ -893,6 +1073,31 @@ def execute_memory_tool(store, child_id, name, arguments):
             "memory": store.archive_memory(child_id, arguments.get("memory_id"))
         }
     raise ValidationError("unknown memory tool")
+
+
+def execute_chat_tool(store, child_id, name, arguments):
+    if name == "web_search":
+        if not isinstance(arguments, dict):
+            raise ValidationError("tool arguments must be an object")
+        return get_mmx_search_client().search(arguments.get("query"))
+    if name == "generate_image":
+        if not isinstance(arguments, dict):
+            raise ValidationError("tool arguments must be an object")
+        return {
+            "job": get_media_job_manager().create_image_job(
+                child_id,
+                arguments.get("prompt"),
+                arguments.get("aspect_ratio", "1:1"),
+            )
+        }
+    if name == "generate_song":
+        if not isinstance(arguments, dict):
+            raise ValidationError("tool arguments must be an object")
+        return {"job": get_media_job_manager().create_song_job(
+            child_id, arguments.get("prompt"), arguments.get("lyrics"),
+            arguments.get("title", "橙橙唱的歌"),
+        )}
+    return execute_memory_tool(store, child_id, name, arguments)
 
 
 # ============ 滚动淘汰前 异步记忆抢救（老肖/2026-08-09）============
@@ -1009,8 +1214,18 @@ def _async_prune_memories(store, child_id, pruned_history, recent_turn):
 
 
 
+class ChatReply(str):
+    def __new__(cls, content, *, sources=None, media=None):
+        reply = super().__new__(cls, content)
+        reply.sources = list(sources or [])
+        reply.media = list(media or [])
+        return reply
+
+
 def chat_with_memory(system, history, store, child_id, max_tokens=240):
     messages = [{"role": "system", "content": system + MEMORY_SYSTEM}] + list(history)
+    search_sources = []
+    media_jobs = []
     for _ in range(4):
         response = requests.post(
             f"{BASE}/chat/completions",
@@ -1021,7 +1236,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                 "max_tokens": max_tokens,
                 "temperature": 0.7,
                 "thinking": {"type": "disabled"},
-                "tools": MEMORY_TOOLS,
+                "tools": CHAT_TOOLS,
                 "tool_choice": "auto",
             },
             timeout=45,
@@ -1035,7 +1250,9 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
             import re as _re
             content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
             if content:
-                return content
+                return ChatReply(
+                    content, sources=search_sources, media=media_jobs
+                )
             raise RuntimeError("memory chat returned no content")
         messages.append(
             {
@@ -1048,9 +1265,22 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
             function = tool_call.get("function") or {}
             try:
                 arguments = json.loads(function.get("arguments") or "{}")
-                result = execute_memory_tool(
-                    store, child_id, function.get("name", ""), arguments
-                )
+                tool_name = function.get("name", "")
+                result = execute_chat_tool(store, child_id, tool_name, arguments)
+                if tool_name == "web_search":
+                    for source in result.get("results", []):
+                        if len(search_sources) >= 10:
+                            break
+                        if source not in search_sources:
+                            search_sources.append(source)
+                elif tool_name in ("generate_image", "generate_song"):
+                    job = result.get("job")
+                    if isinstance(job, dict) and job not in media_jobs:
+                        media_jobs.append(job)
+            except MmxError:
+                result = {"error": f"{function.get('name', 'mmx')}_unavailable"}
+            except MediaJobBusyError:
+                result = {"error": "media_queue_busy"}
             except (AuthorizationError, ValidationError, json.JSONDecodeError) as error:
                 result = {"error": str(error)}
             messages.append(
@@ -1712,6 +1942,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/api/identity/'):
             self.handle_identity_get()
+        elif self.path.startswith('/api/media/'):
+            self.handle_media_get()
         elif self.path == '/quest/catalog':
             self._send(200, json.dumps(
                 {"categories": quest_catalog()}, ensure_ascii=False))
@@ -1736,6 +1968,18 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith('/api/identity/'):
             self.send_response(204)
             self.send_header('Allow', 'GET, POST, OPTIONS')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
+        if self.path.startswith('/api/media/'):
+            self.send_response(204)
+            self.send_header('Allow', 'GET, OPTIONS')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
+        if self.path.startswith('/api/vision/'):
+            self.send_response(204)
+            self.send_header('Allow', 'POST, OPTIONS')
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             return
@@ -1777,12 +2021,18 @@ class H(BaseHTTPRequestHandler):
             if self.path == '/api/speech/synthesize' and n > _MAX_SPEECH_REQUEST_BYTES:
                 self._drain_body(n)
                 return self._send_speech_error(413, 'speech_text_too_long')
+            if self.path == '/api/vision/describe' and n > _MAX_VISION_IMAGE_BYTES:
+                self._drain_body(n)
+                return self._send_vision_error(413, 'image_too_large')
             if not self.path.startswith('/api/') and n > _MAX_QUEST_REQUEST_BYTES:
                 self._drain_body(n)
                 return self._send(413, json.dumps({"error": "request body too large"}))
             if self.path == '/api/speech/transcribe':
                 audio = self.rfile.read(n)
                 return self.handle_speech_transcribe(audio)
+            if self.path == '/api/vision/describe':
+                image = self.rfile.read(n)
+                return self.handle_vision_describe(image)
             if self.path == '/api/identity/logout' and n == 0:
                 body = {}
             else:
@@ -1793,6 +2043,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send_identity_json(400, payload)
             if self.path.startswith('/api/speech/'):
                 return self._send_speech_error(400, 'invalid_json')
+            if self.path.startswith('/api/vision/'):
+                return self._send_vision_error(400, 'invalid_image')
             return self._send(400, json.dumps({"error": str(e)}))
         if self.path.startswith('/api/identity/'):
             self.handle_identity_post(body)
@@ -1975,6 +2227,18 @@ class H(BaseHTTPRequestHandler):
         user = user.strip()
         if len(user) > 20_000:
             return self._send(400, json.dumps({"error": "message_too_long"}))
+        image_description = body.get('image_description', '')
+        if image_description is None:
+            image_description = ''
+        if not isinstance(image_description, str) or len(image_description) > 12_000:
+            return self._send(400, json.dumps({"error": "invalid_image_description"}))
+        image_description = image_description.strip()
+        contextual_user = user
+        if image_description:
+            contextual_user = (
+                f"{user}\n\n孩子刚刚上传了一张图片，图片识别结果如下：\n"
+                f"{image_description}"
+            )
 
         identity = self._current_identity()
         child_id = identity.child_id if identity and identity.role == 'child' else None
@@ -1987,7 +2251,7 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(history, list):
                 history = []
         try:
-            prompt_history = history + [{"role":"user","content":user}]
+            prompt_history = history + [{"role":"user","content":contextual_user}]
             if child_id:
                 reply = chat_with_memory(
                     SYSTEM,
@@ -1999,13 +2263,16 @@ class H(BaseHTTPRequestHandler):
                 reply = llm(SYSTEM, prompt_history, max_tokens=4000)
         except Exception:
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
+        sources = getattr(reply, "sources", [])
+        media = getattr(reply, "media", [])
+        reply = str(reply)
         if child_id:
             # 滚动淘汰前的记忆抢救（老肖/2026-08-09）：ctx 已满 limit、即将滚动剔除旧数据时，异步抢救重要事实
             store = get_identity_store()
             try:
                 now_ctx = store.load_hot_context(
                     child_id, limit=_HOT_CONTEXT_LIMIT
-                ) + [{"role": "user", "content": user}]
+                ) + [{"role": "user", "content": contextual_user}]
                 # 当前热上下文已满 → 追加这轮后会有旧数据被滚动删除 → 触发抢救
                 if len(store.load_hot_context(child_id, limit=_HOT_CONTEXT_LIMIT)) >= _HOT_CONTEXT_LIMIT:
                     _async_prune_memories(store, child_id, now_ctx, [])
@@ -2013,11 +2280,14 @@ class H(BaseHTTPRequestHandler):
                 pass  # 抢救失败不影响对话
             store.append_hot_context_turn(
                 child_id,
-                user,
+                contextual_user,
                 reply,
                 limit=_HOT_CONTEXT_LIMIT,
             )
-        self._send(200, json.dumps({"reply": reply}, ensure_ascii=False))
+        self._send(200, json.dumps(
+            {"reply": reply, "sources": sources, "media": media},
+            ensure_ascii=False,
+        ))
 
     def _send_speech_error(self, code, error):
         self._send(
@@ -2026,6 +2296,87 @@ class H(BaseHTTPRequestHandler):
             headers={'Cache-Control': 'no-store'},
             cors=False,
         )
+
+    def _send_media_error(self, code, error):
+        self._send(
+            code,
+            json.dumps({'error': error}, ensure_ascii=False),
+            headers={'Cache-Control': 'no-store'},
+            cors=False,
+        )
+
+    def _send_vision_error(self, code, error):
+        self._send(code, json.dumps({'error': error}),
+                   headers={'Cache-Control': 'no-store'}, cors=False)
+
+    def handle_vision_describe(self, image):
+        try:
+            self._require_child_for_media()
+            mime_type = str(self.headers.get('Content-Type') or '').split(';', 1)[0].lower()
+            description = get_mmx_vision_client().describe(image, mime_type)
+            return self._send(
+                200,
+                json.dumps({'description': description}, ensure_ascii=False),
+                headers={'Cache-Control': 'no-store'},
+                cors=False,
+            )
+        except AuthenticationError:
+            return self._send_vision_error(401, 'authentication_required')
+        except AuthorizationError:
+            return self._send_vision_error(403, 'child_required')
+        except MmxNotConfiguredError:
+            return self._send_vision_error(503, 'vision_not_configured')
+        except MmxValidationError:
+            return self._send_vision_error(400, 'invalid_image')
+        except MmxError:
+            return self._send_vision_error(502, 'vision_service_unavailable')
+
+    def _require_child_for_media(self):
+        identity = self._current_identity()
+        if identity is None:
+            raise AuthenticationError('authentication required')
+        if identity.role != 'child':
+            raise AuthorizationError('child authentication is required')
+        return identity
+
+    def handle_media_get(self):
+        try:
+            identity = self._require_child_for_media()
+            request_path = urlsplit(self.path).path
+            if request_path.startswith('/api/media/jobs/'):
+                job_id = request_path.removeprefix('/api/media/jobs/')
+                job = get_media_job_manager().get_job(
+                    identity.child_id, job_id
+                )
+                return self._send(
+                    200,
+                    json.dumps({'job': job}, ensure_ascii=False),
+                    headers={'Cache-Control': 'no-store'},
+                    cors=False,
+                )
+            if request_path.startswith('/api/media/assets/'):
+                job_id = request_path.removeprefix('/api/media/assets/')
+                data, mime_type = get_media_job_manager().get_asset(
+                    identity.child_id, job_id
+                )
+                return self._send(
+                    200,
+                    data,
+                    mime_type,
+                    headers={
+                        'Cache-Control': 'private, no-store',
+                        'Content-Disposition': 'inline',
+                        'X-Content-Type-Options': 'nosniff',
+                    },
+                    cors=False,
+                )
+            return self._send_media_error(404, 'not_found')
+        except AuthenticationError:
+            return self._send_media_error(401, 'authentication_required')
+        except AuthorizationError:
+            return self._send_media_error(403, 'child_required')
+        except (MediaJobNotFoundError, MediaJobAuthorizationError):
+            return self._send_media_error(404, 'not_found')
 
     def _require_child_for_speech(self):
         identity = self._current_identity()

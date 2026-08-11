@@ -251,6 +251,65 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("pipe:1", speech_source)
         self.assertNotIn("NamedTemporaryFile", speech_source)
 
+    def test_chat_renders_search_sources_with_safe_dom_and_links(self):
+        for contract in (
+            "function safeSourceUrl",
+            "url.protocol==='http:'||url.protocol==='https:'",
+            "function appendSourceCards",
+            "document.createElement('details')",
+            "heading.textContent=title",
+            "text.textContent=snippet",
+            "heading.target='_blank'",
+            "heading.rel='noopener noreferrer'",
+            "sources:Array.isArray(d.sources)?d.sources:[]",
+            "appendSourceCards(bubbleBody,opts.sources)",
+        ):
+            self.assertIn(contract, self.html)
+        self.assertNotIn("innerHTML=source", self.html)
+
+    def test_chat_polls_and_renders_private_generated_images(self):
+        for contract in (
+            "function safeMediaAssetUrl",
+            "url.origin!==window.location.origin",
+            "/^\\/api\\/media\\/assets\\/[A-Za-z0-9_-]{20,80}$/",
+            "function renderMediaJob",
+            "function pollMediaJob",
+            "function appendMediaJobs",
+            "credentials:'same-origin'",
+            "image.alt='橙橙生成的图片'",
+            "image.loading='lazy'",
+            "appendMediaJobs(bubbleBody,opts.media)",
+            "media:Array.isArray(d.media)?d.media:[]",
+        ):
+            self.assertIn(contract, self.html)
+        self.assertNotIn("image.innerHTML", self.html)
+
+    def test_child_can_select_resize_preview_and_send_image_for_vision(self):
+        for contract in (
+            'id="visionImageInput"',
+            'accept="image/jpeg,image/png,image/webp,image/heic,image/heif"',
+            'id="imagePreview"',
+            "function prepareVisionImage",
+            "canvas.toBlob(resolve,'image/jpeg',0.86)",
+            "function sendPendingVisionImage",
+            "fetch('/api/vision/describe'",
+            "credentials:'same-origin'",
+            "image_description:imageDescription",
+            "clearPendingVisionImage",
+        ):
+            self.assertIn(contract, self.html)
+
+    def test_generated_song_uses_private_audio_player(self):
+        for contract in (
+            "job.kind==='song'",
+            "document.createElement('audio')",
+            "audio.controls=true",
+            "audio.preload='metadata'",
+            "['image','song'].includes(job.kind)",
+            "橙橙正在唱歌",
+        ):
+            self.assertIn(contract,self.html)
+
 
 if __name__ == "__main__":
     unittest.main()

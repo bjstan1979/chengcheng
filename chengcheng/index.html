@@ -121,6 +121,20 @@
   .bubble .bubble-body::-webkit-scrollbar-track { background:transparent; }
   .bubble .bubble-body::-webkit-scrollbar-thumb { background:color-mix(in oklch, var(--color-accent) 60%, transparent); border-radius:var(--radius-round); border:2px solid var(--color-surface); }
   .bubble .bubble-body::-webkit-scrollbar-thumb:hover { background:var(--color-accent); }
+  .bubble-sources { margin-block-start:var(--space-lg); border-block-start:var(--rule-hairline) solid var(--color-rule); padding-block-start:var(--space-sm); font-family:var(--font-label); font-size:var(--text-xs); font-weight:500; line-height:1.45; }
+  .bubble-sources summary { color:var(--color-accent); cursor:pointer; font-weight:700; }
+  .source-list { display:grid; gap:var(--space-sm); margin:var(--space-sm) 0 0; padding:0; list-style:none; }
+  .source-card { display:grid; gap:0.25rem; padding:var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-paper); }
+  .source-card a,.source-card-title { color:var(--color-ink); font-weight:700; overflow-wrap:anywhere; }
+  .source-card a:hover { color:var(--color-accent); }
+  .source-card-snippet { color:var(--color-ink-muted); }
+  .source-card-date { color:var(--color-ink-muted); font-size:0.75rem; }
+  .bubble-media { display:grid; gap:var(--space-sm); margin-block-start:var(--space-lg); }
+  .media-card { display:grid; gap:var(--space-sm); padding:var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-paper); font-family:var(--font-label); font-size:var(--text-sm); font-weight:500; }
+  .media-card-title { color:var(--color-accent); font-weight:700; }
+  .media-card-status { color:var(--color-ink-muted); }
+  .media-card img { display:block; width:100%; max-height:min(55vh,32rem); object-fit:contain; border-radius:var(--radius-control); background:var(--color-surface); }
+  .media-card audio { width:100%; min-height:3rem; }
 
   .bubble-audio-controls { position:absolute; inset-inline-end:var(--space-md); inset-block-end:var(--space-md); display:flex; }
   .bubble-audio-controls button { width:2.25rem; height:2.25rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-paper); color:var(--color-ink); cursor:pointer; font-size:var(--text-sm); }
@@ -209,6 +223,12 @@
   .input-area input::placeholder { color:var(--color-muted); }
   .send-btn { width:3rem; height:3rem; flex-shrink:0; border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-control); background:var(--color-accent); color:var(--color-accent-ink); font-size:var(--text-lg); cursor:pointer; transition:transform var(--dur-micro) var(--ease-out); }
   .send-btn:active { transform:scale(.92); }
+  .image-upload-btn { width:2.75rem; height:2.75rem; flex-shrink:0; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-paper); color:var(--color-ink); cursor:pointer; font-size:var(--text-md); }
+  .image-preview { grid-column:1 / -1; display:flex; align-items:center; gap:var(--space-sm); min-width:0; padding:var(--space-xs); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-paper); }
+  .image-preview[hidden] { display:none; }
+  .image-preview img { width:3rem; height:3rem; object-fit:cover; border-radius:var(--radius-control); }
+  .image-preview span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--color-ink-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .image-preview button { border:0; background:transparent; color:var(--color-danger); cursor:pointer; font-weight:700; }
   .mic-btn { grid-row:1 / span 2; width:3.75rem; height:3.75rem; border:0; border-radius:var(--radius-round); background:var(--color-secondary); color:var(--color-accent-ink); font-size:var(--text-xl); cursor:pointer; touch-action:none; user-select:none; transition:transform var(--dur-micro) var(--ease-out),opacity var(--dur-micro) var(--ease-out); }
   .mic-btn:active,.mic-btn.recording { transform:scale(.94); background:var(--color-recording); color:var(--color-ink); animation:voicePulse 1s infinite var(--ease-in-out); }
   .mic-btn.starting { background:var(--color-recording); color:var(--color-ink); animation:voicePulse 1s infinite var(--ease-in-out); }
@@ -306,9 +326,12 @@
 <div class="input-area">
   <button class="mic-btn" id="micButton" type="button" aria-label="开始语音输入" aria-pressed="false">🎙️</button>
   <div class="text-entry">
+    <button class="image-upload-btn" id="imageUploadButton" type="button" aria-label="选择图片" title="选择图片">📷</button>
+    <input id="visionImageInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" hidden>
     <input id="msgInput" type="text" placeholder="也可以打字告诉橙橙…" autocomplete="off">
     <button class="send-btn" type="button" aria-label="发送文字" onclick="sendInput()">➤</button>
   </div>
+  <div class="image-preview" id="imagePreview" hidden><img id="imagePreviewThumb" alt="待发送图片预览"><span id="imagePreviewName"></span><button type="button" id="imagePreviewRemove" aria-label="移除图片">移除</button></div>
   <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">点一下话筒开始说话；说完停一下会自动发送</span></div>
   <audio id="replyAudio" preload="none"></audio>
   <audio id="cardAudio" preload="none"></audio>
@@ -330,6 +353,12 @@ const identityShell = document.getElementById('identityShell');
 const identityCard = document.getElementById('identityCard');
 const profileName = document.getElementById('profileName');
 const profileAvatar = document.getElementById('profileAvatar');
+const imageUploadButton = document.getElementById('imageUploadButton');
+const visionImageInput = document.getElementById('visionImageInput');
+const imagePreview = document.getElementById('imagePreview');
+const imagePreviewThumb = document.getElementById('imagePreviewThumb');
+const imagePreviewName = document.getElementById('imagePreviewName');
+const imagePreviewRemove = document.getElementById('imagePreviewRemove');
 
 const SID = 'sess_' + Math.random().toString(36).slice(2,10);
 let inQuest = false;
@@ -340,6 +369,8 @@ let parentChildren = [];
 let editingChildId = null;
 let avatarUploadRejected = false;
 let avatarPreviewUrl = null;
+let pendingVisionFile = null;
+let pendingVisionPreviewUrl = null;
 let voiceRecordingActive = false;
 let voiceBusy = false;
 let voiceRecognition = null;
@@ -852,6 +883,7 @@ async function enterChildApp(identity,firstEntry=false){
 async function switchProfile(){
   await stopVoiceRecording(false);
   stopReplyAudio();
+  clearPendingVisionImage();
   try { await requestJson('/api/identity/logout',{method:'POST',body:{}}); } catch (_error) {}
   currentIdentity=null;
   selectedChildId=null;
@@ -861,8 +893,144 @@ async function switchProfile(){
   await showChildPicker();
 }
 
+function safeSourceUrl(value){
+  try{
+    const url=new URL(String(value||''));
+    return url.protocol==='http:'||url.protocol==='https:' ? url : null;
+  }catch (_error){ return null; }
+}
+
+function appendSourceCards(container,sources){
+  if(!container||!Array.isArray(sources)||!sources.length) return;
+  const details=document.createElement('details');
+  details.className='bubble-sources';
+  const summary=document.createElement('summary');
+  summary.textContent=`查看资料来源（${sources.length}）`;
+  details.append(summary);
+  const list=document.createElement('ol');
+  list.className='source-list';
+  sources.forEach(source=>{
+    if(!source||typeof source!=='object') return;
+    const item=document.createElement('li');
+    item.className='source-card';
+    const title=String(source.title||source.link||'资料来源').trim();
+    const url=safeSourceUrl(source.link);
+    const heading=document.createElement(url?'a':'span');
+    heading.className=url?'source-card-link':'source-card-title';
+    heading.textContent=title;
+    if(url){
+      heading.href=url.href;
+      heading.target='_blank';
+      heading.rel='noopener noreferrer';
+    }
+    item.append(heading);
+    const snippet=String(source.snippet||'').trim();
+    if(snippet){
+      const text=document.createElement('span');
+      text.className='source-card-snippet';
+      text.textContent=snippet;
+      item.append(text);
+    }
+    const date=String(source.date||'').trim();
+    if(date){
+      const stamp=document.createElement('time');
+      stamp.className='source-card-date';
+      stamp.textContent=date;
+      item.append(stamp);
+    }
+    list.append(item);
+  });
+  if(list.childElementCount){
+    details.append(list);
+    container.append(details);
+  }
+}
+
+function safeMediaAssetUrl(value){
+  try{
+    const url=new URL(String(value||''),window.location.origin);
+    if(url.origin!==window.location.origin) return null;
+    if(!/^\/api\/media\/assets\/[A-Za-z0-9_-]{20,80}$/.test(url.pathname)) return null;
+    return url.href;
+  }catch (_error){ return null; }
+}
+
+function renderMediaJob(card,job){
+  if(!card||!job||typeof job!=='object') return;
+  card.replaceChildren();
+  const title=document.createElement('span');
+  title.className='media-card-title';
+  title.textContent=job.kind==='song' ? String(job.title||'橙橙唱的歌') : '橙橙画的图';
+  card.append(title);
+  if(job.status==='ready'){
+    const assetUrl=safeMediaAssetUrl(job.asset_url);
+    if(assetUrl){
+      if(job.kind==='song'){
+        const audio=document.createElement('audio');
+        audio.src=assetUrl; audio.controls=true; audio.preload='metadata';
+        audio.setAttribute('aria-label',String(job.title||'橙橙唱的歌'));
+        card.append(audio);
+      }else{
+        const image=document.createElement('img');
+        image.src=assetUrl;
+        image.alt='橙橙生成的图片';
+        image.loading='lazy';
+        image.decoding='async';
+        card.append(image);
+      }
+      return;
+    }
+  }
+  const status=document.createElement('span');
+  status.className='media-card-status';
+  if(job.status==='failed') status.textContent=job.kind==='song'?'这首歌没有生成成功，可以请橙橙再唱一次。':'这张图没有画成功，可以请橙橙再试一次。';
+  else if(job.status==='running') status.textContent=job.kind==='song'?'橙橙正在唱歌…':'橙橙正在画图…';
+  else status.textContent=job.kind==='song'?'歌曲正在排队，很快就好…':'图片正在排队，很快就好…';
+  card.append(status);
+}
+
+async function pollMediaJob(jobId,card,attempt=0){
+  if(!card||!card.isConnected||attempt>=120) return;
+  try{
+    const response=await fetch(`/api/media/jobs/${encodeURIComponent(jobId)}`,{
+      cache:'no-store',credentials:'same-origin'
+    });
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error||'media_job_failed');
+    const job=data.job||{};
+    renderMediaJob(card,job);
+    if(job.status==='queued'||job.status==='running'){
+      setTimeout(()=>pollMediaJob(jobId,card,attempt+1),1500);
+    }
+  }catch (_error){
+    if(card.isConnected) setTimeout(()=>pollMediaJob(jobId,card,attempt+1),2500);
+  }
+}
+
+function appendMediaJobs(container,jobs){
+  if(!container||!Array.isArray(jobs)||!jobs.length) return;
+  const section=document.createElement('section');
+  section.className='bubble-media';
+  const pending=[];
+  jobs.forEach(job=>{
+    if(!job||!['image','song'].includes(job.kind)||!/^[A-Za-z0-9_-]{20,80}$/.test(String(job.job_id||''))) return;
+    const card=document.createElement('article');
+    card.className='media-card';
+    renderMediaJob(card,job);
+    section.append(card);
+    if(job.status==='queued'||job.status==='running') pending.push([job.job_id,card]);
+  });
+  if(section.childElementCount){
+    container.append(section);
+    pending.forEach(([jobId,card])=>pollMediaJob(jobId,card));
+  }
+}
+
 function say(text, opts={}){
   bubble.innerHTML = '<div class="bubble-title">橙橙说</div><div class="bubble-body">' + text + '</div>';
+  const bubbleBody=bubble.querySelector('.bubble-body');
+  appendMediaJobs(bubbleBody,opts.media);
+  appendSourceCards(bubbleBody,opts.sources);
   currentReplyText = opts.voiceText || '';
   if(currentReplyText){
     const controls=document.createElement('span');
@@ -1664,7 +1832,71 @@ function toggleReplyPause(button){
   }
 }
 
-async function userSay(text){
+function clearPendingVisionImage(){
+  pendingVisionFile=null;
+  visionImageInput.value='';
+  imagePreview.hidden=true;
+  imagePreviewThumb.removeAttribute('src');
+  imagePreviewName.textContent='';
+  if(pendingVisionPreviewUrl){ URL.revokeObjectURL(pendingVisionPreviewUrl); pendingVisionPreviewUrl=null; }
+}
+
+function loadVisionImage(url){
+  return new Promise((resolve,reject)=>{
+    const image=new Image();
+    image.onload=()=>resolve(image);
+    image.onerror=()=>reject(new Error('image_decode_failed'));
+    image.src=url;
+  });
+}
+
+async function prepareVisionImage(file){
+  if(!file||file.size>20*1024*1024) throw new Error('image_too_large');
+  const url=URL.createObjectURL(file);
+  try{
+    const image=await loadVisionImage(url);
+    const scale=Math.min(1,1600/Math.max(image.naturalWidth,image.naturalHeight));
+    const width=Math.max(1,Math.round(image.naturalWidth*scale));
+    const height=Math.max(1,Math.round(image.naturalHeight*scale));
+    const canvas=document.createElement('canvas');
+    canvas.width=width; canvas.height=height;
+    const context=canvas.getContext('2d');
+    context.fillStyle='#fff'; context.fillRect(0,0,width,height);
+    context.drawImage(image,0,0,width,height);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',0.86));
+    if(!blob||blob.size>8*1024*1024) throw new Error('image_prepare_failed');
+    return blob;
+  }finally{ URL.revokeObjectURL(url); }
+}
+
+async function sendPendingVisionImage(text){
+  const file=pendingVisionFile;
+  if(!file) return userSay(text);
+  setVoiceBusy(true);
+  imageUploadButton.disabled=true;
+  sendBtn.disabled=true;
+  setVoiceStatus('正在看这张图片…');
+  say('让我仔细看看这张图片…',{keep:true});
+  try{
+    const image=await prepareVisionImage(file);
+    const response=await fetch('/api/vision/describe',{
+      method:'POST',headers:{'Content-Type':image.type},body:image,credentials:'same-origin'
+    });
+    const data=await response.json();
+    if(!response.ok) throw new Error(data.error||'vision_failed');
+    clearPendingVisionImage();
+    await userSay(text||'看看这张图片',String(data.description||''));
+  }catch (_error){
+    say('这张图片我暂时没看清，可以换一张再试试～',{keep:true});
+    setVoiceStatus('图片没有识别成功，可以重新选择');
+  }finally{
+    setVoiceBusy(false);
+    imageUploadButton.disabled=false;
+    sendBtn.disabled=false;
+  }
+}
+
+async function userSay(text,imageDescription=''){
   text=(text||'').trim(); if(!text) return;
   stopReplyAudio();
   setVoiceBusy(true);
@@ -1673,14 +1905,20 @@ async function userSay(text){
   try{
     const r = await fetch('/chat', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({message:text, history:chatHistory, session:SID})
+      body: JSON.stringify({message:text, image_description:imageDescription, history:chatHistory, session:SID})
     });
     const d = await r.json();
     if(!r.ok) throw new Error(d.error||'chat_failed');
     chatHistory.push({role:'user', content:text});
     chatHistory.push({role:'assistant', content:d.reply});
     if(chatHistory.length>20) chatHistory = chatHistory.slice(-20);
-    say(textHtml(d.reply), {keep:true, voiceText:d.reply, choices:[{text:'🏠 回到主页', fn:home}]});
+    say(textHtml(d.reply), {
+      keep:true,
+      voiceText:d.reply,
+      sources:Array.isArray(d.sources)?d.sources:[],
+      media:Array.isArray(d.media)?d.media:[],
+      choices:[{text:'🏠 回到主页', fn:home}]
+    });
     await playReplySpeech(d.reply);
   }catch(e){
     say('橙橙好像没连上网络，检查一下后端服务启动了没～');
@@ -2413,11 +2651,12 @@ function poke(){
 }
 
 function send(){ const v=input.value; if(!v.trim())return; input.value=''; userSay(v); }
-function sendInput(){
+async function sendInput(){
   const value=input.value.trim();
-  if(!value) return;
+  if(!value&&!pendingVisionFile) return;
   input.value='';
   if(questInputHandler) questInputHandler(value);
+  else if(pendingVisionFile) await sendPendingVisionImage(value);
   else userSay(value);
 }
 input.addEventListener('keydown',e=>{
@@ -2431,6 +2670,19 @@ micButton.addEventListener('click',event=>{
   if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true,'manual');
   else beginVoiceRecording(event);
 });
+imageUploadButton.addEventListener('click',()=>visionImageInput.click());
+visionImageInput.addEventListener('change',()=>{
+  const file=visionImageInput.files&&visionImageInput.files[0];
+  if(!file) return;
+  clearPendingVisionImage();
+  pendingVisionFile=file;
+  pendingVisionPreviewUrl=URL.createObjectURL(file);
+  imagePreviewThumb.src=pendingVisionPreviewUrl;
+  imagePreviewName.textContent=file.name||'准备发送的图片';
+  imagePreview.hidden=false;
+  setVoiceStatus('图片已选好，可以补充一句话再发送');
+});
+imagePreviewRemove.addEventListener('click',clearPendingVisionImage);
 replyAudio.addEventListener('play',()=>{
   audioPlaybackActive=true;
   buddy.classList.add('talking');

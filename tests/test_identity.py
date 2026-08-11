@@ -18,6 +18,7 @@ from chengcheng.identity import (
     IdentityStore,
     LockedError,
     MAX_AVATAR_IMAGE_BYTES,
+    SCHEMA_VERSION,
     ValidationError,
 )
 
@@ -42,9 +43,9 @@ class IdentityStoreTests(unittest.TestCase):
         return token, self.store.authenticate(token)
 
     def test_migration_is_idempotent_and_database_is_private(self):
-        self.assertEqual(5, self.store.schema_version())
+        self.assertEqual(SCHEMA_VERSION, self.store.schema_version())
         second = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(5, second.schema_version())
+        self.assertEqual(SCHEMA_VERSION, second.schema_version())
         self.assertEqual(0o600, stat.S_IMODE(self.db_path.stat().st_mode))
 
         with self.store._connect() as conn:
@@ -57,7 +58,7 @@ class IdentityStoreTests(unittest.TestCase):
             self.assertTrue(
                 all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in sidecars)
             )
-        self.assertEqual([(1,), (2,), (3,), (4,), (5,)], versions)
+        self.assertEqual([(version,) for version in range(1, SCHEMA_VERSION + 1)], versions)
 
     def test_parent_setup_is_single_use_and_secrets_are_not_stored_raw(self):
         token, parent = self._parent()
@@ -81,14 +82,15 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="保留档案", access_code="123456"
         )
         with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
             conn.execute("DROP INDEX idx_hot_context_child_message")
             conn.execute("DROP TABLE hot_context_messages")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(5, migrated.schema_version())
+        self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
         self.assertEqual(
             child["child_id"], migrated.list_children(parent.household_id)[0]["child_id"]
         )
@@ -103,12 +105,13 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], "重启前问题", "重启前回答"
         )
         with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4, 5)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(5, migrated.schema_version())
+        self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
         self.assertEqual(
             [
                 {"role": "user", "content": "重启前问题"},
@@ -124,12 +127,13 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="真实旧档案", access_code="654321", avatar="🍰"
         )
         with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DROP TABLE memory_embeddings")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image_mime")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image")
-            conn.execute("DELETE FROM schema_migrations WHERE version = 5")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (5, 6)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(5, migrated.schema_version())
+        self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
         profiles = migrated.list_children(parent.household_id)
         self.assertEqual(child["child_id"], profiles[0]["child_id"])
         self.assertEqual("🍰", profiles[0]["avatar"])
@@ -637,12 +641,126 @@ class IdentityHttpTests(unittest.TestCase):
         finally:
             self.server_module._SPEECH_CLIENT = None
 
+        class FakeVisionClient:
+            def __init__(self):
+                self.calls = []
+
+            def describe(self, image, mime_type):
+                self.calls.append((image, mime_type))
+                return "图片里有一只橙色机器人。"
+
+        fake_vision = FakeVisionClient()
+        self.server_module._MMX_VISION_CLIENT = fake_vision
+        try:
+            status, payload, headers = self.request(
+                "POST", "/api/vision/describe",
+                raw_body=b"\x89PNG\r\n\x1a\nimage",
+                content_type="image/png",
+            )
+            self.assertEqual(401, status)
+            self.assertEqual("authentication_required", payload["error"])
+            self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+            status, payload, _ = self.request(
+                "POST", "/api/vision/describe",
+                raw_body=b"\x89PNG\r\n\x1a\nimage",
+                content_type="image/png", cookie=parent_cookie,
+            )
+            self.assertEqual(403, status)
+            self.assertEqual("child_required", payload["error"])
+
+            status, payload, headers = self.request(
+                "POST", "/api/vision/describe",
+                raw_body=b"\x89PNG\r\n\x1a\nimage",
+                content_type="image/png", cookie=child_cookie,
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("图片里有一只橙色机器人。", payload["description"])
+            self.assertEqual([(b"\x89PNG\r\n\x1a\nimage", "image/png")], fake_vision.calls)
+            self.assertEqual("no-store", headers["Cache-Control"])
+            self.assertNotIn("Access-Control-Allow-Origin", headers)
+        finally:
+            self.server_module._MMX_VISION_CLIENT = None
+
+        media_job_id = "M" * 24
+
+        class FakeMediaManager:
+            def get_job(self, child_id, job_id):
+                if child_id != first["child_id"] or job_id != media_job_id:
+                    raise self_server.MediaJobAuthorizationError("not owner")
+                return {
+                    "job_id": media_job_id,
+                    "kind": "image",
+                    "status": "ready",
+                    "asset_url": f"/api/media/assets/{media_job_id}",
+                    "mime_type": "image/png",
+                }
+
+            def get_asset(self, child_id, job_id):
+                self.get_job(child_id, job_id)
+                return b"\x89PNG\r\n\x1a\nprivate", "image/png"
+
+        self_server = self.server_module
+        original_media_manager = self.server_module._MEDIA_JOB_MANAGER
+        self.server_module._MEDIA_JOB_MANAGER = FakeMediaManager()
+        try:
+            status, payload, headers = self.request(
+                "GET", f"/api/media/jobs/{media_job_id}"
+            )
+            self.assertEqual(401, status)
+            self.assertEqual("authentication_required", payload["error"])
+            self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+            status, payload, _ = self.request(
+                "GET", f"/api/media/jobs/{media_job_id}", cookie=parent_cookie
+            )
+            self.assertEqual(403, status)
+            self.assertEqual("child_required", payload["error"])
+
+            status, payload, headers = self.request(
+                "GET", f"/api/media/jobs/{media_job_id}", cookie=child_cookie
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("ready", payload["job"]["status"])
+            self.assertEqual("no-store", headers["Cache-Control"])
+
+            status, payload, _ = self.request(
+                "GET", f"/api/media/jobs/{media_job_id}", cookie=second_cookie
+            )
+            self.assertEqual(404, status)
+            self.assertEqual("not_found", payload["error"])
+
+            status, image, headers = self.request(
+                "GET",
+                f"/api/media/assets/{media_job_id}",
+                cookie=child_cookie,
+                decode_json=False,
+            )
+            self.assertEqual(200, status)
+            self.assertTrue(image.startswith(b"\x89PNG"))
+            self.assertEqual("image/png", headers["Content-Type"])
+            self.assertEqual("nosniff", headers["X-Content-Type-Options"])
+            self.assertNotIn("Access-Control-Allow-Origin", headers)
+        finally:
+            self.server_module._MEDIA_JOB_MANAGER = original_media_manager
+
         captured_histories = []
         original_memory_chat = self.server_module.chat_with_memory
 
         def fake_memory_chat(_system, history, _store, _child_id, max_tokens=240):
             captured_histories.append(list(history))
-            return f"reply-{len(captured_histories)}"
+            reply_number = len(captured_histories)
+            if reply_number == 1:
+                return self.server_module.ChatReply(
+                    "reply-1",
+                    sources=[{
+                        "title": "测试来源",
+                        "link": "https://example.com/source",
+                        "snippet": "来源摘要",
+                        "date": "2026-08-11",
+                    }],
+                )
+            return f"reply-{reply_number}"
 
         self.server_module.chat_with_memory = fake_memory_chat
         try:
@@ -658,6 +776,7 @@ class IdentityHttpTests(unittest.TestCase):
             )
             self.assertEqual(200, status)
             self.assertEqual("reply-1", payload["reply"])
+            self.assertEqual("测试来源", payload["sources"][0]["title"])
             self.assertEqual(
                 [{"role": "user", "content": "first-child-message"}],
                 captured_histories[-1],
@@ -675,6 +794,7 @@ class IdentityHttpTests(unittest.TestCase):
             )
             self.assertEqual(200, status)
             self.assertEqual("reply-2", payload["reply"])
+            self.assertEqual([], payload["sources"])
             self.assertEqual(
                 [
                     {"role": "user", "content": "first-child-message"},
@@ -994,6 +1114,169 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual("invalid_json", payload["error"])
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_memory_chat_exposes_mmx_web_search_and_carries_sources(self):
+        source = {
+            "title": "今天的太空新闻",
+            "link": "https://example.com/space",
+            "snippet": "这是搜索结果摘要。",
+            "date": "2026-08-11 20:00:00",
+        }
+
+        class FakeSearchClient:
+            def __init__(self):
+                self.queries = []
+
+            def search(self, query):
+                self.queries.append(query)
+                return {"query": query, "results": [source]}
+
+        tool_responses = [
+            {
+                "choices": [{
+                    "message": {
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call-search",
+                            "type": "function",
+                            "function": {
+                                "name": "web_search",
+                                "arguments": json.dumps({"query": "今天的太空新闻"}),
+                            },
+                        }],
+                    }
+                }]
+            },
+            {"choices": [{"message": {"content": "我找到一条新的太空消息。"}}]},
+        ]
+        request_payloads = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        def fake_post(*_args, **kwargs):
+            request_payloads.append(
+                json.loads(json.dumps(kwargs["json"], ensure_ascii=False))
+            )
+            return FakeResponse(tool_responses.pop(0))
+
+        fake_search = FakeSearchClient()
+        original_post = self.server_module.requests.post
+        original_search_client = self.server_module._MMX_SEARCH_CLIENT
+        self.server_module.requests.post = fake_post
+        self.server_module._MMX_SEARCH_CLIENT = fake_search
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "今天太空有什么新鲜事？"}],
+                self.server_module.get_identity_store(),
+                "child-search-test",
+            )
+        finally:
+            self.server_module.requests.post = original_post
+            self.server_module._MMX_SEARCH_CLIENT = original_search_client
+
+        self.assertEqual("我找到一条新的太空消息。", reply)
+        self.assertEqual([source], reply.sources)
+        self.assertEqual(["今天的太空新闻"], fake_search.queries)
+        self.assertIn(
+            "web_search",
+            [tool["function"]["name"] for tool in request_payloads[0]["tools"]],
+        )
+        tool_message = request_payloads[1]["messages"][-1]
+        self.assertEqual("tool", tool_message["role"])
+        self.assertEqual("web_search", tool_message["name"])
+        self.assertIn("今天的太空新闻", tool_message["content"])
+        self.assertIn("https://example.com/space", tool_message["content"])
+
+    def test_memory_chat_starts_background_image_job_and_carries_media(self):
+        job = {
+            "job_id": "I" * 24,
+            "kind": "image",
+            "status": "queued",
+            "created_at": "2026-08-11T14:00:00+00:00",
+            "updated_at": "2026-08-11T14:00:00+00:00",
+        }
+
+        class FakeMediaManager:
+            def __init__(self):
+                self.calls = []
+
+            def create_image_job(self, child_id, prompt, aspect_ratio):
+                self.calls.append((child_id, prompt, aspect_ratio))
+                return dict(job)
+
+        responses = [
+            {
+                "choices": [{"message": {
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call-image",
+                        "type": "function",
+                        "function": {
+                            "name": "generate_image",
+                            "arguments": json.dumps({
+                                "prompt": "一只橙色机器人在月球画画",
+                                "aspect_ratio": "16:9",
+                            }, ensure_ascii=False),
+                        },
+                    }],
+                }}]
+            },
+            {"choices": [{"message": {"content": "好呀，我正在画！"}}]},
+        ]
+        payloads = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        def fake_post(*_args, **kwargs):
+            payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            return FakeResponse(responses.pop(0))
+
+        manager = FakeMediaManager()
+        original_post = self.server_module.requests.post
+        original_manager = self.server_module._MEDIA_JOB_MANAGER
+        self.server_module.requests.post = fake_post
+        self.server_module._MEDIA_JOB_MANAGER = manager
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "帮我画一张月球机器人"}],
+                self.server_module.get_identity_store(),
+                "child-image-test",
+            )
+        finally:
+            self.server_module.requests.post = original_post
+            self.server_module._MEDIA_JOB_MANAGER = original_manager
+
+        self.assertEqual("好呀，我正在画！", reply)
+        self.assertEqual([job], reply.media)
+        self.assertEqual(
+            [("child-image-test", "一只橙色机器人在月球画画", "16:9")],
+            manager.calls,
+        )
+        self.assertIn(
+            "generate_image",
+            [tool["function"]["name"] for tool in payloads[0]["tools"]],
+        )
+        tool_message = payloads[1]["messages"][-1]
+        self.assertEqual("tool", tool_message["role"])
+        self.assertIn(job["job_id"], tool_message["content"])
+
     def test_unauthenticated_chat_keeps_legacy_request_history(self):
         captured_histories = []
         original_llm = self.server_module.llm
@@ -1009,6 +1292,7 @@ class IdentityHttpTests(unittest.TestCase):
                 "/chat",
                 {
                     "message": "current-message",
+                    "image_description": "图片里有一颗蓝色星球",
                     "history": [{"role": "user", "content": "legacy-history"}],
                 },
             )
@@ -1020,7 +1304,7 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual(
             [
                 {"role": "user", "content": "legacy-history"},
-                {"role": "user", "content": "current-message"},
+                {"role": "user", "content": "current-message\n\n孩子刚刚上传了一张图片，图片识别结果如下：\n图片里有一颗蓝色星球"},
             ],
             captured_histories[-1],
         )
