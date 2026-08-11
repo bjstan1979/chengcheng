@@ -98,7 +98,7 @@ _SPEECH_CLIENT_EVENTS = frozenset({
     'media_request', 'media_ready', 'media_error', 'recognition_start',
     'recognition_result', 'recognition_error', 'recognition_retry',
     'fallback_armed', 'fallback_fired', 'media_blob_ready',
-    'media_primary', 'vad_speech',
+    'media_primary', 'vad_speech', 'recording_stop',
 })
 _MAX_SPEECH_AUDIO_BYTES = 4 * 1024 * 1024
 _MAX_QUEST_REQUEST_BYTES = 256 * 1024

@@ -212,6 +212,7 @@
   .mic-btn { grid-row:1 / span 2; width:3.75rem; height:3.75rem; border:0; border-radius:var(--radius-round); background:var(--color-secondary); color:var(--color-accent-ink); font-size:var(--text-xl); cursor:pointer; touch-action:none; user-select:none; transition:transform var(--dur-micro) var(--ease-out),opacity var(--dur-micro) var(--ease-out); }
   .mic-btn:active,.mic-btn.recording { transform:scale(.94); background:var(--color-recording); color:var(--color-ink); animation:voicePulse 1s infinite var(--ease-in-out); }
   .mic-btn.starting { background:var(--color-recording); color:var(--color-ink); animation:voicePulse 1s infinite var(--ease-in-out); }
+  .mic-btn.processing { background:var(--color-secondary); color:var(--color-accent-ink); animation:none; transform:none; }
   .mic-btn:disabled { opacity:.55; cursor:default; animation:none; }
   @keyframes voicePulse { 50%{transform:scale(.88)} }
   .voice-meta { min-width:0; min-height:1.5rem; display:flex; align-items:center; gap:var(--space-xs); padding-inline:var(--space-xs); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); line-height:1.35; }
@@ -308,7 +309,7 @@
     <input id="msgInput" type="text" placeholder="也可以打字告诉橙橙…" autocomplete="off">
     <button class="send-btn" type="button" aria-label="发送文字" onclick="sendInput()">➤</button>
   </div>
-  <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">点一下话筒开始说话</span></div>
+  <div class="voice-meta"><span class="voice-status" id="voiceStatus" aria-live="polite">点一下话筒开始说话；说完停一下会自动发送</span></div>
   <audio id="replyAudio" preload="none"></audio>
   <audio id="cardAudio" preload="none"></audio>
 </div>
@@ -989,7 +990,7 @@ function setVoiceStatus(message){
 
 function setVoiceBusy(busy){
   voiceBusy=busy;
-  micButton.disabled=busy;
+  micButton.disabled=busy||micButton.classList.contains('processing');
 }
 
 function stopReplyAudio(clearSource=true){
@@ -1048,10 +1049,20 @@ function clearVoiceTimers(){
 }
 
 function resetVoiceButton(){
-  micButton.classList.remove('recording','starting');
+  micButton.classList.remove('recording','starting','processing');
   micButton.textContent='🎙️';
   micButton.setAttribute('aria-pressed','false');
   micButton.setAttribute('aria-label','开始语音输入');
+  micButton.disabled=voiceBusy;
+}
+
+function setVoiceButtonProcessing(label='正在处理并发送语音'){
+  micButton.classList.remove('recording','starting');
+  micButton.classList.add('processing');
+  micButton.textContent='…';
+  micButton.setAttribute('aria-pressed','false');
+  micButton.setAttribute('aria-label',label);
+  micButton.disabled=true;
 }
 
 function currentVoiceTranscript(){
@@ -1129,13 +1140,13 @@ function startVoiceActivityWatch(stream){
         if(!announcedSpeech){
           announcedSpeech=true;
           reportVoiceClientEvent('vad_speech',{media_ready:true});
-          setVoiceStatus('听到声音了，继续说');
+          setVoiceStatus('听到你说话了｜说完停一下自动发送');
         }
       }
       if(speechStartedAt&&now-lastSpeechAt>=1100&&now-speechStartedAt>=350){
         voiceShouldSend=true;
         setVoiceStatus('正在把刚才的声音变成文字…');
-        stopVoiceRecording(true);
+        stopVoiceRecording(true,'silence');
         return;
       }
       voiceVadFrame=requestAnimationFrame(measure);
@@ -1285,8 +1296,8 @@ function armVoiceFallbackTimer(delay=6500){
     reportVoiceClientEvent('fallback_fired',{media_ready:voiceMediaReady});
     if(voiceMediaReady){
       voiceShouldSend=true;
-      setVoiceStatus('浏览器没返回文字，正在用备用识别…');
-      stopVoiceRecording(true);
+      setVoiceStatus('录音完成，正在变成文字…');
+      stopVoiceRecording(true,'timeout');
       return;
     }
     const recognition=voiceRecognition;
@@ -1322,7 +1333,7 @@ async function transcribeVoiceBlob(blob){
 
 async function beginVoiceRecording(event,usePhraseBias=true,retryCount=0){
   if(event) event.preventDefault();
-  if(voiceBusy||voiceRecordingActive||voiceRecognition||inQuest) return;
+  if(voiceBusy||voiceFinishPromise||voiceRecordingActive||voiceRecognition||inQuest) return;
   clearVoiceTimers();
   voiceRecordingActive=true;
   voiceTranscript='';
@@ -1354,10 +1365,10 @@ async function beginVoiceRecording(event,usePhraseBias=true,retryCount=0){
     micButton.classList.add('recording');
     micButton.textContent='⏹';
     micButton.setAttribute('aria-label','停止并发送语音');
-    setVoiceStatus('正在录音，说完停一下就会自动识别');
+    setVoiceStatus('正在听｜说完停一下自动发送，也可以再点一次发送');
     startVoiceActivityWatch(voiceMediaStream);
     armVoiceFallbackTimer(10000);
-    voiceMaxTimer=setTimeout(()=>stopVoiceRecording(true),15000);
+    voiceMaxTimer=setTimeout(()=>stopVoiceRecording(true,'max-duration'),15000);
     return;
   }
 
@@ -1532,22 +1543,26 @@ async function finishVoiceRecognition(recognition){
     voiceRecognition=null;
     voiceRecordingActive=false;
     clearVoiceTimers();
-    resetVoiceButton();
+    if(shouldSend) setVoiceButtonProcessing();
+    else resetVoiceButton();
     const audioBlob=await stopVoiceMediaCapture();
     voiceTranscript='';
     voiceInterimTranscript='';
     if(!shouldSend){
-      setVoiceStatus('点一下话筒开始说话');
+      resetVoiceButton();
+      setVoiceStatus('点一下话筒开始说话；说完停一下会自动发送');
       return;
     }
     let finalText=transcript;
     if(!finalText&&audioBlob) finalText=await transcribeVoiceBlob(audioBlob);
     if(!finalText){
+      resetVoiceButton();
       const message=voiceErrorMessage(new Error(audioBlob?'no-speech':(voiceMediaErrorName||'no-speech')));
       setVoiceStatus(message);
       say('我刚才没听清，再点一下话筒说一次吧～',{keep:true});
       return;
     }
+    resetVoiceButton();
     setVoiceStatus(`你说：${finalText}`);
     if(inQuest && questInputHandler) await questInputHandler(finalText);
     else await userSay(finalText);
@@ -1556,12 +1571,20 @@ async function finishVoiceRecognition(recognition){
   finally { voiceFinishPromise=null; }
 }
 
-async function stopVoiceRecording(sendAudio=true){
+async function stopVoiceRecording(sendAudio=true,reason='system'){
+  if(voiceFinishPromise) return voiceFinishPromise;
+  if(!voiceRecordingActive&&!voiceRecognition) return;
   voiceRecordingActive=false;
   voiceShouldSend=sendAudio;
   clearVoiceTimers();
   const recognition=voiceRecognition;
-  if(sendAudio) setVoiceStatus(currentVoiceTranscript()?'正在整理并发送…':'正在识别…');
+  if(sendAudio){
+    reportVoiceClientEvent('recording_stop',{error_name:reason,media_ready:voiceMediaReady});
+    setVoiceButtonProcessing(reason==='manual'?'正在停止并发送语音':'正在自动发送语音');
+    if(reason==='manual') setVoiceStatus('正在停止并发送…');
+    else if(reason==='silence') setVoiceStatus('听完啦，正在变成文字…');
+    else setVoiceStatus(currentVoiceTranscript()?'正在整理并发送…':'录音完成，正在变成文字…');
+  }
   if(!recognition) return finishVoiceRecognition(null);
   try {
     if(sendAudio) recognition.stop();
@@ -2404,7 +2427,8 @@ input.addEventListener('keydown',e=>{
   }
 });
 micButton.addEventListener('click',event=>{
-  if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true);
+  if(voiceFinishPromise||voiceBusy) return;
+  if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true,'manual');
   else beginVoiceRecording(event);
 });
 replyAudio.addEventListener('play',()=>{
@@ -2423,7 +2447,7 @@ replyAudio.addEventListener('ended',()=>{
   buddy.classList.remove('talking');
   const pause=bubble.querySelector('.bubble-audio-controls button');
   if(pause){ pause.textContent='▶'; pause.setAttribute('aria-label','继续橙橙语音'); pause.title='继续橙橙语音'; }
-  setVoiceStatus('点一下话筒，继续和橙橙说话');
+  setVoiceStatus('点一下话筒继续说；说完停一下会自动发送');
 });
 replyAudio.addEventListener('pause',()=>{
   if(!replyAudio.ended){

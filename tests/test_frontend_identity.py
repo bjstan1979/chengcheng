@@ -139,7 +139,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "点一下话筒开始说话",
             "正在听，说完停一下就会自动发送",
             "micButton.addEventListener('click'",
-            "if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true)",
+            "if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true,'manual')",
             "window.SpeechRecognition||window.webkitSpeechRecognition",
             "recognition.lang='zh-CN'",
             "recognition.continuous=false",
@@ -163,7 +163,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "function stopVoiceMediaCapture",
             "function transcribeVoiceBlob",
             "/api/speech/transcribe",
-            "浏览器没返回文字，正在用备用识别",
+            "录音完成，正在变成文字",
         ):
             self.assertIn(contract, self.html)
         self.assertNotIn("audio_base64", self.html)
@@ -188,6 +188,11 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "reportVoiceClientEvent('media_primary'",
             "reportVoiceClientEvent('vad_speech'",
             "armVoiceFallbackTimer(10000)",
+            "function setVoiceButtonProcessing",
+            "if(voiceBusy||voiceFinishPromise||voiceRecordingActive",
+            "reportVoiceClientEvent('recording_stop'",
+            "正在听｜说完停一下自动发送，也可以再点一次发送",
+            "听完啦，正在变成文字",
             "/api/speech/client-event",
             "正在把刚才的声音变成文字",
             "new Error('start-timeout')",
