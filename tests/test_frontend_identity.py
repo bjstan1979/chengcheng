@@ -129,16 +129,19 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("object-fit:cover", self.html)
         self.assertIn("[hidden] { display:none !important; }", self.html)
 
-    def test_voice_is_click_to_talk_with_text_fallback_and_auto_playback(self):
+    def test_voice_is_one_tap_auto_send_with_text_fallback_and_auto_playback(self):
         for contract in (
             'id="micButton"',
             "点一下话筒开始说话",
-            "正在听你说，再点一下就发送",
+            "正在听，说完停一下就会自动发送",
             "micButton.addEventListener('click'",
             "if(voiceRecognition) stopVoiceRecording(true)",
             "window.SpeechRecognition||window.webkitSpeechRecognition",
             "recognition.lang='zh-CN'",
+            "recognition.continuous=false",
             "recognition.interimResults=true",
+            "recognition.onspeechend",
+            "scheduleVoiceStop(recognition,hasFinal?650:2200)",
             "/api/speech/synthesize",
             "await replyAudio.play()",
             "replyAudio.addEventListener('play'",
@@ -147,6 +150,7 @@ class FrontendIdentityContractTests(unittest.TestCase):
         ):
             self.assertIn(contract, self.html)
         self.assertNotIn("micButton.addEventListener('pointerdown'", self.html)
+        self.assertNotIn("recognition.continuous=true", self.html)
 
     def test_voice_recording_is_memory_only_and_handles_permission_and_silence(self):
         self.assertNotIn("getUserMedia", self.html)
@@ -155,13 +159,26 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("需要家长在浏览器里允许麦克风", self.html)
         self.assertNotIn("localStorage.setItem('audio", self.html)
 
+    def test_voice_recognition_keeps_partial_text_and_recovers_from_mobile_failures(self):
+        for contract in (
+            "function currentVoiceTranscript",
+            "if(heard){",
+            "正在发送已经听到的话",
+            "code==='network'&&retryCount<1",
+            "正在自动重试",
+            "new Error('start-timeout')",
+            "},8000)",
+            "},20000)",
+        ):
+            self.assertIn(contract, self.html)
+
     def test_voice_recognition_biases_and_normalizes_chengcheng_name(self):
         for contract in (
             "function normalizeRecognitionText",
             "window.SpeechRecognitionPhrase",
             "new RecognitionPhrase('橙橙',10)",
             "code==='phrases-not-supported'&&phraseBiasApplied",
-            "beginVoiceRecording(null,false)",
+            "beginVoiceRecording(null,false,retryCount)",
             "常常|程程|成成|晨晨|承承|诚诚|橙城",
             "normalizeRecognitionText(`${voiceTranscript}${voiceInterimTranscript}`)",
         ):
