@@ -134,7 +134,23 @@
   .media-card-title { color:var(--color-accent); font-weight:700; }
   .media-card-status { color:var(--color-ink-muted); }
   .media-card img { display:block; width:100%; max-height:min(55vh,32rem); object-fit:contain; border-radius:var(--radius-control); background:var(--color-surface); }
+  .media-card img.generated-media-image { cursor:zoom-in; user-select:auto; -webkit-touch-callout:default; touch-action:manipulation; }
   .media-card audio { width:100%; min-height:3rem; }
+  .media-card-hint { color:var(--color-ink-muted); font-size:var(--text-xs); font-weight:500; }
+  .media-card-actions { display:flex; flex-wrap:wrap; gap:var(--space-xs); }
+  .media-action-button { min-height:2.75rem; padding:var(--space-xs) var(--space-md); border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-round); background:var(--color-accent-soft); color:var(--color-ink); cursor:pointer; font-family:var(--font-label); font-size:var(--text-sm); font-weight:700; }
+  .media-action-button.secondary { border-color:var(--color-rule); background:var(--color-paper); }
+  .media-viewer { position:fixed; inset:0; z-index:calc(var(--z-modal) + 2); display:grid; place-items:center; padding:max(var(--space-sm),env(safe-area-inset-top)) max(var(--space-sm),env(safe-area-inset-right)) max(var(--space-sm),env(safe-area-inset-bottom)) max(var(--space-sm),env(safe-area-inset-left)); }
+  .media-viewer-backdrop { position:absolute; inset:0; border:0; background:color-mix(in srgb,var(--color-ink) 76%,transparent); cursor:zoom-out; }
+  .media-viewer-dialog { position:relative; display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:var(--space-sm); width:min(100%,72rem); height:min(100%,56rem); padding:var(--space-sm); border:var(--rule-hairline) solid color-mix(in srgb,var(--color-surface) 55%,transparent); border-radius:var(--radius-card); background:var(--color-paper); box-shadow:0 var(--space-md) var(--space-xl) color-mix(in srgb,var(--color-ink) 35%,transparent); }
+  .media-viewer-toolbar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-sm); min-width:0; }
+  .media-viewer-title { min-width:0; overflow:hidden; color:var(--color-ink); font-family:var(--font-label); font-size:var(--text-base); font-weight:700; text-overflow:ellipsis; white-space:nowrap; }
+  .media-viewer-close { min-width:2.75rem; min-height:2.75rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-surface); color:var(--color-ink); cursor:pointer; font-weight:700; }
+  .media-viewer-canvas { display:grid; place-items:center; min-height:0; overflow:auto; border-radius:var(--radius-control); background:var(--color-surface); overscroll-behavior:contain; }
+  .media-viewer-image { display:block; max-width:100%; max-height:100%; object-fit:contain; user-select:auto; -webkit-touch-callout:default; touch-action:pan-x pan-y pinch-zoom; }
+  .media-viewer-footer { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:var(--space-sm); }
+  .media-viewer-help { color:var(--color-ink-muted); font-family:var(--font-label); font-size:var(--text-xs); font-weight:500; line-height:1.45; }
+  .media-viewer-save { min-height:2.75rem; padding:var(--space-xs) var(--space-md); border:0; border-radius:var(--radius-round); background:var(--color-accent); color:var(--color-surface); cursor:pointer; font-family:var(--font-label); font-size:var(--text-sm); font-weight:700; }
 
   .bubble-audio-controls { position:absolute; inset-inline-end:var(--space-md); inset-block-end:var(--space-md); display:flex; }
   .bubble-audio-controls button { width:2.25rem; height:2.25rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-paper); color:var(--color-ink); cursor:pointer; font-size:var(--text-sm); }
@@ -266,6 +282,10 @@
     .companion-row, body.quest-mode .companion-row { grid-template-columns:5.75rem minmax(0,1fr); gap:var(--space-sm); }
     .buddy img, body.quest-mode .buddy img { width:5.75rem; }
     .bubble { width:100%; min-width:0; padding:var(--space-sm); padding-block-end:var(--space-xl); font-size:var(--text-base); }
+    .media-viewer { padding:max(var(--space-xs),env(safe-area-inset-top)) max(var(--space-xs),env(safe-area-inset-right)) max(var(--space-xs),env(safe-area-inset-bottom)) max(var(--space-xs),env(safe-area-inset-left)); }
+    .media-viewer-dialog { width:100%; height:100%; border-radius:var(--radius-control); }
+    .media-viewer-footer { grid-template-columns:1fr; }
+    .media-viewer-save { width:100%; }
     .bubble .bubble-title { margin-block-end:var(--space-xs); }
     .bubble-audio-controls { inset-inline-end:var(--space-xs); inset-block-end:var(--space-xs); }
     .choices, .tap-hint { margin-inline-start:0; }
@@ -337,6 +357,15 @@
   <audio id="cardAudio" preload="none"></audio>
 </div>
 
+<section class="media-viewer" id="mediaViewer" role="dialog" aria-modal="true" aria-labelledby="mediaViewerTitle" hidden>
+  <button class="media-viewer-backdrop" id="mediaViewerBackdrop" type="button" aria-label="关闭大图"></button>
+  <div class="media-viewer-dialog">
+    <div class="media-viewer-toolbar"><strong class="media-viewer-title" id="mediaViewerTitle">橙橙画的图</strong><button class="media-viewer-close" id="mediaViewerClose" type="button" aria-label="关闭大图">关闭</button></div>
+    <div class="media-viewer-canvas"><img class="media-viewer-image" id="mediaViewerImage" alt="放大的橙橙生成图片"></div>
+    <div class="media-viewer-footer"><p class="media-viewer-help" id="mediaViewerStatus" aria-live="polite">可以双指缩放；在 iPhone 上也可以长按图片，选择“存储到照片”。</p><button class="media-viewer-save" id="mediaViewerSave" type="button">保存到相册</button></div>
+  </div>
+</section>
+
 <script>
 const buddy = document.getElementById('buddy');
 const bubble = document.getElementById('bubble');
@@ -359,6 +388,13 @@ const imagePreview = document.getElementById('imagePreview');
 const imagePreviewThumb = document.getElementById('imagePreviewThumb');
 const imagePreviewName = document.getElementById('imagePreviewName');
 const imagePreviewRemove = document.getElementById('imagePreviewRemove');
+const mediaViewer = document.getElementById('mediaViewer');
+const mediaViewerBackdrop = document.getElementById('mediaViewerBackdrop');
+const mediaViewerClose = document.getElementById('mediaViewerClose');
+const mediaViewerImage = document.getElementById('mediaViewerImage');
+const mediaViewerTitle = document.getElementById('mediaViewerTitle');
+const mediaViewerStatus = document.getElementById('mediaViewerStatus');
+const mediaViewerSave = document.getElementById('mediaViewerSave');
 
 const SID = 'sess_' + Math.random().toString(36).slice(2,10);
 let inQuest = false;
@@ -960,6 +996,107 @@ function safePrivateMediaUrl(value,kind){
 function safeMediaAssetUrl(value){ return safePrivateMediaUrl(value,'asset'); }
 function safeMediaStreamUrl(value){ return safePrivateMediaUrl(value,'stream'); }
 
+let activeImageMedia=null;
+let mediaViewerReturnFocus=null;
+
+function mediaFileExtension(mimeType,kind){
+  const mime=String(mimeType||'').toLowerCase();
+  if(mime.includes('png')) return 'png';
+  if(mime.includes('webp')) return 'webp';
+  if(mime.includes('gif')) return 'gif';
+  if(mime.includes('mpeg')||mime.includes('mp3')) return 'mp3';
+  if(mime.includes('wav')) return 'wav';
+  if(mime.includes('mp4')||mime.includes('m4a')) return 'm4a';
+  return kind==='song'?'mp3':'jpg';
+}
+
+function safeMediaFilename(title,mimeType,kind){
+  const fallback=kind==='song'?'橙橙唱的歌':'橙橙画的图';
+  const stem=String(title||fallback).trim().replace(/[\/:*?"<>|\u0000-\u001f]/g,'-').replace(/\s+/g,' ').slice(0,60)||fallback;
+  return `${stem}.${mediaFileExtension(mimeType,kind)}`;
+}
+
+function triggerMediaDownload(blob,filename){
+  const objectUrl=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=objectUrl;
+  link.download=filename;
+  link.rel='noopener';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(objectUrl),30000);
+}
+
+async function savePrivateMedia({assetUrl,title,mimeType,kind,button,status}){
+  const safeUrl=safeMediaAssetUrl(assetUrl);
+  if(!safeUrl) return;
+  const originalLabel=button?button.textContent:'';
+  if(button){ button.disabled=true; button.setAttribute('aria-busy','true'); button.textContent='正在准备…'; }
+  if(status) status.textContent=kind==='image'?'正在准备原图…':'正在准备歌曲文件…';
+  try{
+    const response=await fetch(safeUrl,{cache:'no-store',credentials:'same-origin'});
+    if(!response.ok) throw new Error('media_download_failed');
+    const blob=await response.blob();
+    const actualMime=String(blob.type||mimeType||(kind==='song'?'audio/mpeg':'image/jpeg'));
+    const filename=safeMediaFilename(title,actualMime,kind);
+    const file=typeof File==='function'?new File([blob],filename,{type:actualMime}):null;
+    const shareData=file?{files:[file],title:String(title||filename)}:null;
+    let canShareFile=false;
+    try{
+      canShareFile=Boolean(shareData&&navigator.share&&(!navigator.canShare||navigator.canShare(shareData)));
+    }catch (_error){ canShareFile=false; }
+    if(canShareFile){
+      try{
+        await navigator.share(shareData);
+        if(status) status.textContent=kind==='image'?'已打开保存菜单，选择“存储图像”即可保存到相册。':'已打开保存菜单，可以把歌曲存到“文件”里反复听。';
+        return;
+      }catch (error){
+        if(error&&error.name==='AbortError'){
+          if(status) status.textContent='已取消保存。';
+          return;
+        }
+      }
+    }
+    triggerMediaDownload(file||blob,filename);
+    if(status) status.textContent=kind==='image'?'已经开始保存；如果 iPhone 打开了原图，也可以长按选择“存储到照片”。':'歌曲已经开始下载，可以在“文件”或下载项目中反复播放。';
+  }catch (_error){
+    if(status) status.textContent=kind==='image'?'暂时没能保存，请长按放大的图片选择“存储到照片”。':'暂时没能保存歌曲，请稍后再试一次。';
+  }finally{
+    if(button){ button.disabled=false; button.removeAttribute('aria-busy'); button.textContent=originalLabel; }
+  }
+}
+
+function closeImageViewer(){
+  if(mediaViewer.hidden) return;
+  mediaViewer.hidden=true;
+  mediaViewerImage.removeAttribute('src');
+  activeImageMedia=null;
+  const focusTarget=mediaViewerReturnFocus;
+  mediaViewerReturnFocus=null;
+  if(focusTarget&&focusTarget.isConnected) focusTarget.focus({preventScroll:true});
+}
+
+function openImageViewer(assetUrl,title='橙橙画的图',mimeType='image/jpeg',focusTarget=null){
+  const safeUrl=safeMediaAssetUrl(assetUrl);
+  if(!safeUrl) return;
+  activeImageMedia={assetUrl:safeUrl,title:String(title||'橙橙画的图'),mimeType:String(mimeType||'image/jpeg'),kind:'image'};
+  mediaViewerReturnFocus=focusTarget||document.activeElement;
+  mediaViewerTitle.textContent=activeImageMedia.title;
+  mediaViewerImage.src=safeUrl;
+  mediaViewerStatus.textContent='可以双指缩放；在 iPhone 上也可以长按图片，选择“存储到照片”。';
+  mediaViewer.hidden=false;
+  mediaViewerClose.focus({preventScroll:true});
+}
+
+function makeMediaAction(label,secondary=false){
+  const button=document.createElement('button');
+  button.type='button';
+  button.className=`media-action-button${secondary?' secondary':''}`;
+  button.textContent=label;
+  return button;
+}
+
 function revealMediaCard(card){
   if(!card||!card.isConnected) return;
   requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -1018,15 +1155,34 @@ function renderSongMediaJob(card,job){
     audio.load();
   }
 
+  let actions=card.querySelector('.media-card-actions');
   if(job.status==='failed'){
     if(audio) audio.remove();
+    if(actions) actions.remove();
     status.textContent='这首歌没有生成成功，可以请橙橙再唱一次。';
   }else if(job.status==='ready'){
     if(!audio&&assetUrl) renderSongMediaJob(card,{...job,stream_url:null});
-    status.textContent='歌曲已经唱好啦，可以播放和拖动进度。';
+    status.textContent='歌曲已经唱好啦，可以播放、拖动进度，也可以保存下来反复听。';
+    if(assetUrl){
+      if(!actions){
+        actions=document.createElement('div');
+        actions.className='media-card-actions';
+        const saveButton=makeMediaAction('保存歌曲');
+        saveButton.dataset.mediaSave='song';
+        actions.append(saveButton);
+        card.append(actions);
+      }
+      const saveButton=actions.querySelector('[data-media-save="song"]');
+      saveButton.onclick=()=>savePrivateMedia({
+        assetUrl,title:title.textContent,mimeType:job.mime_type||'audio/mpeg',
+        kind:'song',button:saveButton,status
+      });
+    }
   }else if(job.status==='running'){
+    if(actions) actions.remove();
     status.textContent=audio?'橙橙正在唱，点播放就能边生成边听…':'橙橙正在生成歌声…';
   }else{
+    if(actions) actions.remove();
     status.textContent=audio?'歌声正在准备，点播放后会自动接上…':'歌曲正在排队，很快就好…';
   }
 }
@@ -1045,13 +1201,38 @@ function renderMediaJob(card,job){
   if(job.status==='ready'){
     const assetUrl=safeMediaAssetUrl(job.asset_url);
     if(assetUrl){
+      const mimeType=String(job.mime_type||'image/jpeg');
       const image=document.createElement('img');
+      image.className='generated-media-image';
       image.src=assetUrl;
       image.alt='橙橙生成的图片';
       image.loading='eager';
       image.decoding='async';
+      image.tabIndex=0;
+      image.setAttribute('role','button');
+      image.setAttribute('aria-label','放大橙橙生成的图片');
+      const openViewer=()=>openImageViewer(assetUrl,'橙橙画的图',mimeType,image);
+      image.addEventListener('click',openViewer);
+      image.addEventListener('keydown',event=>{
+        if(event.key==='Enter'||event.key===' '){ event.preventDefault(); openViewer(); }
+      });
       image.addEventListener('load',()=>revealMediaCard(card),{once:true});
       card.append(image);
+      const hint=document.createElement('span');
+      hint.className='media-card-hint';
+      hint.textContent='点图片可以放大查看';
+      card.append(hint);
+      const actions=document.createElement('div');
+      actions.className='media-card-actions';
+      const openButton=makeMediaAction('放大查看',true);
+      openButton.addEventListener('click',()=>openImageViewer(assetUrl,'橙橙画的图',mimeType,openButton));
+      const saveButton=makeMediaAction('保存到相册');
+      saveButton.dataset.mediaSave='image';
+      saveButton.addEventListener('click',()=>savePrivateMedia({
+        assetUrl,title:'橙橙画的图',mimeType,kind:'image',button:saveButton,status:hint
+      }));
+      actions.append(openButton,saveButton);
+      card.append(actions);
       revealMediaCard(card);
       return;
     }
@@ -2760,6 +2941,14 @@ visionImageInput.addEventListener('change',()=>{
   setVoiceStatus('图片已选好，可以补充一句话再发送');
 });
 imagePreviewRemove.addEventListener('click',clearPendingVisionImage);
+mediaViewerClose.addEventListener('click',closeImageViewer);
+mediaViewerBackdrop.addEventListener('click',closeImageViewer);
+mediaViewerSave.addEventListener('click',()=>{
+  if(activeImageMedia) savePrivateMedia({...activeImageMedia,button:mediaViewerSave,status:mediaViewerStatus});
+});
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!mediaViewer.hidden) closeImageViewer();
+});
 replyAudio.addEventListener('play',()=>{
   audioPlaybackActive=true;
   buddy.classList.add('talking');
