@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -23,6 +24,7 @@ VISION_MIME_SUFFIXES = {
 }
 MAX_VISION_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_VISION_OUTPUT_BYTES = 2 * 1024 * 1024
+_SHANGHAI_TIMEZONE = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
 
 class MmxError(RuntimeError):
@@ -51,6 +53,7 @@ class MmxSearchClient:
         timeout: float = 30,
         runner=subprocess.run,
         which=shutil.which,
+        clock=None,
     ):
         self.command = str(command or "mmx").strip()
         try:
@@ -61,6 +64,7 @@ class MmxSearchClient:
             ) from error
         self._runner = runner
         self._which = which
+        self._clock = clock or (lambda: datetime.now(_SHANGHAI_TIMEZONE))
         if not self.command or self.timeout <= 0:
             raise MmxNotConfiguredError("mmx search configuration is incomplete")
 
@@ -123,7 +127,18 @@ class MmxSearchClient:
             }
             if any(normalized.values()):
                 results.append(normalized)
-        return {"query": query, "results": results}
+        searched_at = self._clock()
+        if searched_at.tzinfo is None:
+            searched_at = searched_at.replace(tzinfo=_SHANGHAI_TIMEZONE)
+        else:
+            searched_at = searched_at.astimezone(_SHANGHAI_TIMEZONE)
+        return {
+            "query": query,
+            "current_date": searched_at.date().isoformat(),
+            "searched_at": searched_at.isoformat(timespec="seconds"),
+            "timezone": "Asia/Shanghai",
+            "results": results,
+        }
 
 
 class MmxImageClient:

@@ -1,5 +1,6 @@
 import json
 import subprocess
+from datetime import datetime
 import unittest
 from types import SimpleNamespace
 
@@ -30,12 +31,16 @@ class FakeRunner:
 
 
 class MmxSearchClientTests(unittest.TestCase):
-    def client(self, runner, *, which=lambda _command: "/usr/bin/mmx", timeout=30):
+    def client(
+        self, runner, *, which=lambda _command: "/usr/bin/mmx", timeout=30,
+        clock=lambda: datetime.fromisoformat("2026-08-11T23:30:00+08:00"),
+    ):
         return MmxSearchClient(
             command="mmx",
             timeout=timeout,
             runner=runner,
             which=which,
+            clock=clock,
         )
 
     def test_runs_exact_search_argv_and_normalizes_organic_results(self):
@@ -68,6 +73,9 @@ class MmxSearchClientTests(unittest.TestCase):
         self.assertEqual(30, kwargs["timeout"])
         self.assertFalse(kwargs["check"])
         self.assertEqual(query, payload["query"])
+        self.assertEqual("2026-08-11", payload["current_date"])
+        self.assertEqual("2026-08-11T23:30:00+08:00", payload["searched_at"])
+        self.assertEqual("Asia/Shanghai", payload["timezone"])
         self.assertEqual(
             [{
                 "title": "新发现",

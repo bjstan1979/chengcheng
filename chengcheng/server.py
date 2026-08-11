@@ -3,7 +3,7 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import base64, json, os, requests, sys, threading
+import base64, datetime, json, os, requests, sys, threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -302,12 +302,34 @@ DANGER = """
 
 SYSTEM = PERSONA + DANGER
 
+_SHANGHAI_TIMEZONE = datetime.timezone(
+    datetime.timedelta(hours=8), name="Asia/Shanghai"
+)
+
+
+def current_time_context(now=None):
+    """Return request-time temporal grounding without changing ChengCheng's persona."""
+    if now is None:
+        current = datetime.datetime.now(_SHANGHAI_TIMEZONE)
+    elif now.tzinfo is None:
+        current = now.replace(tzinfo=_SHANGHAI_TIMEZONE)
+    else:
+        current = now.astimezone(_SHANGHAI_TIMEZONE)
+    return (
+        "## 当前时间\n\n"
+        f"当前日期是 {current:%Y年%m月%d日}，当前时间是 {current:%H:%M}，"
+        "时区是 Asia/Shanghai。\n"
+        "判断‘现在、今天、最近、最新、今年’等时间概念时，以这个时间为基准。"
+        "搜索是在今天执行，不代表搜到的内容发生在今天；应比较来源发布日期与当前日期。"
+        "早于当前日期的信息属于过去，不要描述成今天或刚刚发生；"
+        "来源日期不明确时，应明确说明时间尚不能确认。"
+    )
+
 # ============ 动态任务框架（老肖定稿） ============
 # 人格只有一个（SYSTEM，不切换角色）。我们给橙橙【任务主题+任务目标+交互框架】，
 # 让同一个橙橙自己编排卡片、把控过程、判断孩子有没有完成。
 # 不加审核，但每次生成的任务流程保存到日志，供我们 review。
 
-import os, datetime
 QUEST_LOG = str(_HERE.parent / _CONFIG.get('quest_log', 'chengcheng/quest_generation_log.jsonl'))
 
 # 四大素质类别（6-12岁 AI 启蒙）
@@ -758,7 +780,10 @@ QUESTS = {
 def llm(system, history, max_tokens=4000, user_message=None):
     """调用 LLM。child input 应通过 user_message 参数传递（user role），
     不要拼进 system prompt，防止 prompt 注入绕过安全指令。"""
-    msgs = [{"role": "system", "content": system}] + list(history)
+    msgs = [
+        {"role": "system", "content": system},
+        {"role": "system", "content": current_time_context()},
+    ] + list(history)
     if user_message:
         msgs.append({"role": "user", "content": str(user_message)[:2000]})
     r = requests.post(f"{BASE}/chat/completions",
@@ -1223,7 +1248,10 @@ class ChatReply(str):
 
 
 def chat_with_memory(system, history, store, child_id, max_tokens=240):
-    messages = [{"role": "system", "content": system + MEMORY_SYSTEM}] + list(history)
+    messages = [
+        {"role": "system", "content": system + MEMORY_SYSTEM},
+        {"role": "system", "content": current_time_context()},
+    ] + list(history)
     search_sources = []
     media_jobs = []
     for _ in range(4):

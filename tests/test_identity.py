@@ -1,4 +1,5 @@
 import base64
+import datetime
 import http.client
 import importlib
 import json
@@ -470,6 +471,49 @@ class IdentityHttpTests(unittest.TestCase):
         else:
             os.environ["CHENGCHENG_CONFIG_PATH"] = cls.previous_config
         cls.tempdir.cleanup()
+
+    def test_current_time_context_is_dynamic_and_llm_receives_it_separately(self):
+        fixed = datetime.datetime(2026, 8, 11, 23, 45)
+        context = self.server_module.current_time_context(fixed)
+        self.assertIn("当前日期是 2026年08月11日", context)
+        self.assertIn("当前时间是 23:45", context)
+        self.assertIn("搜索是在今天执行，不代表搜到的内容发生在今天", context)
+        self.assertIn("来源日期不明确时", context)
+
+        captured = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": "时间已知"}}]}
+
+        def fake_post(*_args, **kwargs):
+            captured.update(kwargs["json"])
+            return FakeResponse()
+
+        original_post = self.server_module.requests.post
+        original_context = self.server_module.current_time_context
+        self.server_module.requests.post = fake_post
+        self.server_module.current_time_context = lambda: "TIME_CONTEXT_SENTINEL"
+        try:
+            reply = self.server_module.llm(
+                "PERSONA_SENTINEL", [], user_message="今天是哪天？"
+            )
+        finally:
+            self.server_module.requests.post = original_post
+            self.server_module.current_time_context = original_context
+
+        self.assertEqual("时间已知", reply)
+        self.assertEqual(
+            [
+                {"role": "system", "content": "PERSONA_SENTINEL"},
+                {"role": "system", "content": "TIME_CONTEXT_SENTINEL"},
+                {"role": "user", "content": "今天是哪天？"},
+            ],
+            captured["messages"],
+        )
 
     def request(self, method, path, payload=None, cookie=None, raw_body=None, decode_json=True, content_type=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
@@ -1184,6 +1228,11 @@ class IdentityHttpTests(unittest.TestCase):
 
         self.assertEqual("我找到一条新的太空消息。", reply)
         self.assertEqual([source], reply.sources)
+        self.assertEqual("system", request_payloads[0]["messages"][1]["role"])
+        self.assertIn(
+            "搜索是在今天执行，不代表搜到的内容发生在今天",
+            request_payloads[0]["messages"][1]["content"],
+        )
         self.assertEqual(["今天的太空新闻"], fake_search.queries)
         self.assertIn(
             "web_search",
