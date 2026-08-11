@@ -3,8 +3,8 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import base64, datetime, json, os, requests, sys, threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import base64, datetime, json, os, re, requests, sys, threading
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -915,7 +915,10 @@ MMX_TOOLS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "搜索互联网并返回网页标题、摘要、链接和日期。",
+            "description": (
+                "真正搜索互联网并返回网页标题、摘要、链接和日期。孩子明确要求搜索、"
+                "查询网络信息或询问最新消息时使用，搜索结果会作为资料来源展示在前端。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -928,7 +931,11 @@ MMX_TOOLS = [
         "type": "function",
         "function": {
             "name": "generate_image",
-            "description": "根据文字描述生成一张图片，完成后展示给孩子。",
+            "description": (
+                "真正根据文字描述生成一张新图片，并在完成后展示给孩子。孩子明确要求画图、"
+                "生成图片、制作插画或给他看一张新图片时使用；只有调用此工具后，前端才会"
+                "出现真实图片，不能只用文字声称图片已经生成。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -963,12 +970,19 @@ MMX_TOOLS = [
                         "type": "string",
                         "description": "将被实际演唱的完整原创歌词，由橙橙根据孩子的请求创作。",
                     },
+                    "vocals": {
+                        "type": "string",
+                        "description": (
+                            "由橙橙为这首歌选择的演唱音色和唱法，例如清澈童声、"
+                            "温暖年轻女声、活泼男声或轻柔合唱。"
+                        ),
+                    },
                     "title": {
                         "type": "string",
                         "description": "歌曲标题。",
                     },
                 },
-                "required": ["prompt", "lyrics"],
+                "required": ["prompt", "lyrics", "vocals"],
                 "additionalProperties": False,
             },
         },
@@ -976,6 +990,46 @@ MMX_TOOLS = [
 ]
 
 CHAT_TOOLS = MEMORY_TOOLS + MMX_TOOLS
+
+
+_IMAGE_REQUEST_RE = re.compile(
+    r"(?:生成|画|绘制|制作|做|创作).{0,24}(?:图片|图像|图画|插画|照片|海报|头像)"
+    r"|(?:画|绘制)(?:一张|张|一幅|幅).{1,80}"
+    r"|(?:给我|让我).{0,8}(?:看|看看).{0,24}(?:图片|图像|图画|插画|照片)"
+    r"|(?:我)?想(?:看|看看|要).{0,24}(?:图片|图像|图画|插画|照片)"
+)
+_WEB_SEARCH_REQUEST_RE = re.compile(
+    r"(?:网络搜索|网上搜索|上网搜索|联网搜索|搜一下|搜一搜|搜搜|搜下|搜索|"
+    r"上网查|联网查|查一下|查一查|查查)"
+)
+_SONG_AUDIO_REQUEST_RE = re.compile(
+    r"(?:唱|演唱).{0,20}(?:歌|歌曲)"
+    r"|(?:歌|歌曲).{0,16}(?:给我听|放给我听|播放|听一听)"
+    r"|(?:做|制作|生成|创作).{0,16}(?:一首|首)?.{0,12}(?:儿童歌|儿歌|歌曲|歌)"
+)
+
+
+def preferred_chat_tool(history):
+    """Route explicit capability requests without changing ChengCheng's persona prompt."""
+    user_text = ""
+    for message in reversed(list(history or [])):
+        if isinstance(message, dict) and message.get("role") == "user":
+            user_text = str(message.get("content") or "").strip()
+            break
+    if not user_text:
+        return None
+    if "孩子刚刚上传了一张图片，图片识别结果如下" in user_text:
+        return None
+    compact = re.sub(r"\s+", "", user_text)[:2000]
+    if _IMAGE_REQUEST_RE.search(compact):
+        return "generate_image"
+    if _WEB_SEARCH_REQUEST_RE.search(compact):
+        return "web_search"
+    if _SONG_AUDIO_REQUEST_RE.search(compact):
+        if "歌词" in compact and not re.search(r"唱|听|播放|音频", compact):
+            return None
+        return "generate_song_audio"
+    return None
 
 
 # ============ 长期记忆语义向量（老肖/2026-08-09）============
@@ -1132,8 +1186,11 @@ def execute_chat_tool(store, child_id, name, arguments):
         if not isinstance(arguments, dict):
             raise ValidationError("tool arguments must be an object")
         return {"job": get_media_job_manager().create_song_job(
-            child_id, arguments.get("prompt"), arguments.get("lyrics"),
+            child_id,
+            arguments.get("prompt"),
+            arguments.get("lyrics"),
             arguments.get("title", "橙橙唱的歌"),
+            arguments.get("vocals", "清澈温暖的年轻女声，中文吐字清楚"),
         )}
     return execute_memory_tool(store, child_id, name, arguments)
 
@@ -1157,8 +1214,14 @@ def _extract_memories_from_pruned(
         # 构造输入：被淘汰的旧对话 + 最新一轮
         texts = []
         for m in (pruned_history + recent_turn):
-            who = "孩子" if m.get("role") == "user" else "橙橙"
-            texts.append(f"{who}：{str(m.get('content', ''))[:500]}")
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            content = m.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            who = "孩子" if role == "user" else "橙橙"
+            texts.append(f"{who}：{content[:500]}")
         source = "\n".join(texts)[:6000]
 
         categories = "、".join(NORMAL_MEMORY_CATEGORIES)
@@ -1253,21 +1316,35 @@ def _async_prune_memories(store, child_id, pruned_history, recent_turn):
 
 
 class ChatReply(str):
-    def __new__(cls, content, *, sources=None, media=None):
+    def __new__(cls, content, *, sources=None, media=None, trace_messages=None):
         reply = super().__new__(cls, content)
         reply.sources = list(sources or [])
         reply.media = list(media or [])
+        reply.trace_messages = list(trace_messages or [])
         return reply
 
 
 def chat_with_memory(system, history, store, child_id, max_tokens=240):
+    history_messages = list(history)
     messages = [
         {"role": "system", "content": system + MEMORY_SYSTEM},
         {"role": "system", "content": current_time_context()},
-    ] + list(history)
+    ] + history_messages
+    trace_messages = []
+    for history_message in reversed(history_messages):
+        if isinstance(history_message, dict) and history_message.get("role") == "user":
+            trace_messages.append(dict(history_message))
+            break
     search_sources = []
     media_jobs = []
-    for _ in range(4):
+    preferred_tool = preferred_chat_tool(history_messages)
+    for round_index in range(4):
+        tool_choice = "auto"
+        if round_index == 0 and preferred_tool:
+            tool_choice = {
+                "type": "function",
+                "function": {"name": preferred_tool},
+            }
         response = requests.post(
             f"{BASE}/chat/completions",
             headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
@@ -1278,7 +1355,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                 "temperature": 0.7,
                 "thinking": {"type": "disabled"},
                 "tools": CHAT_TOOLS,
-                "tool_choice": "auto",
+                "tool_choice": tool_choice,
             },
             timeout=45,
         )
@@ -1291,17 +1368,21 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
             import re as _re
             content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
             if content:
+                final_message = {"role": "assistant", "content": content}
                 return ChatReply(
-                    content, sources=search_sources, media=media_jobs
+                    content,
+                    sources=search_sources,
+                    media=media_jobs,
+                    trace_messages=trace_messages + [final_message],
                 )
             raise RuntimeError("memory chat returned no content")
-        messages.append(
-            {
-                "role": "assistant",
-                "content": message.get("content"),
-                "tool_calls": tool_calls,
-            }
-        )
+        assistant_tool_message = {
+            "role": "assistant",
+            "content": message.get("content"),
+            "tool_calls": tool_calls,
+        }
+        messages.append(assistant_tool_message)
+        trace_messages.append(assistant_tool_message)
         for tool_call in tool_calls:
             function = tool_call.get("function") or {}
             try:
@@ -1324,14 +1405,14 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                 result = {"error": "media_queue_busy"}
             except (AuthorizationError, ValidationError, json.JSONDecodeError) as error:
                 result = {"error": str(error)}
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": tool_call.get("id", ""),
-                    "name": function.get("name", ""),
-                    "content": json.dumps(result, ensure_ascii=False),
-                }
-            )
+            tool_message = {
+                "role": "tool",
+                "tool_call_id": tool_call.get("id", ""),
+                "name": function.get("name", ""),
+                "content": json.dumps(result, ensure_ascii=False),
+            }
+            messages.append(tool_message)
+            trace_messages.append(tool_message)
     raise RuntimeError("memory chat exceeded tool round limit")
 
 HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
@@ -1910,7 +1991,20 @@ def public_quest_steps(steps):
         result.append(public)
     return result
 
+class ChengChengHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def _send(self, code, body, ctype='application/json; charset=utf-8', *, headers=None, cors=True):
         data = body.encode('utf-8') if isinstance(body, str) else body
         self.send_response(code)
@@ -2306,25 +2400,24 @@ class H(BaseHTTPRequestHandler):
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
         sources = getattr(reply, "sources", [])
         media = getattr(reply, "media", [])
+        trace_messages = getattr(reply, "trace_messages", None)
         reply = str(reply)
         if child_id:
-            # 滚动淘汰前的记忆抢救（老肖/2026-08-09）：ctx 已满 limit、即将滚动剔除旧数据时，异步抢救重要事实
+            if not isinstance(trace_messages, list) or not trace_messages:
+                trace_messages = [
+                    {"role": "user", "content": contextual_user},
+                    {"role": "assistant", "content": reply},
+                ]
             store = get_identity_store()
-            try:
-                now_ctx = store.load_hot_context(
-                    child_id, limit=_HOT_CONTEXT_LIMIT
-                ) + [{"role": "user", "content": contextual_user}]
-                # 当前热上下文已满 → 追加这轮后会有旧数据被滚动删除 → 触发抢救
-                if len(store.load_hot_context(child_id, limit=_HOT_CONTEXT_LIMIT)) >= _HOT_CONTEXT_LIMIT:
-                    _async_prune_memories(store, child_id, now_ctx, [])
-            except Exception:
-                pass  # 抢救失败不影响对话
-            store.append_hot_context_turn(
+            pruned_history = store.append_hot_context_messages(
                 child_id,
-                contextual_user,
-                reply,
+                trace_messages,
                 limit=_HOT_CONTEXT_LIMIT,
             )
+            if pruned_history:
+                _async_prune_memories(
+                    store, child_id, pruned_history, trace_messages
+                )
         self._send(200, json.dumps(
             {"reply": reply, "sources": sources, "media": media},
             ensure_ascii=False,
@@ -2372,6 +2465,31 @@ class H(BaseHTTPRequestHandler):
         except MmxError:
             return self._send_vision_error(502, 'vision_service_unavailable')
 
+    def _send_song_stream(self, chunks):
+        self.send_response(200)
+        self.send_header('Content-Type', 'audio/mpeg')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Content-Disposition', 'inline')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Accept-Ranges', 'none')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        try:
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                self.wfile.write(f"{len(chunk):X}\r\n".encode('ascii'))
+                self.wfile.write(chunk)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.close_connection = True
+
     def _require_child_for_media(self):
         identity = self._current_identity()
         if identity is None:
@@ -2384,6 +2502,12 @@ class H(BaseHTTPRequestHandler):
         try:
             identity = self._require_child_for_media()
             request_path = urlsplit(self.path).path
+            if request_path.startswith('/api/media/streams/'):
+                job_id = request_path.removeprefix('/api/media/streams/')
+                chunks = get_media_job_manager().open_song_stream(
+                    identity.child_id, job_id
+                )
+                return self._send_song_stream(chunks)
             if request_path.startswith('/api/media/jobs/'):
                 job_id = request_path.removeprefix('/api/media/jobs/')
                 job = get_media_job_manager().get_job(
@@ -3339,4 +3463,4 @@ if __name__ == '__main__':
     print(f"模型: {MODEL}")
     print(f"身份数据库: {_IDENTITY_DB_PATH} (schema v{identity_store.schema_version()})")
     print(f"任务库: {list(QUEST_THEMES.keys())} (积木DSL模式)")
-    HTTPServer(('127.0.0.1', port), H).serve_forever()
+    ChengChengHTTPServer(('127.0.0.1', port), H).serve_forever()

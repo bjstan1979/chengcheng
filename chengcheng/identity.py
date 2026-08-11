@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import hmac
 import os
 import re
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -334,6 +335,105 @@ class IdentityStore:
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (6, int(time.time())),
+                )
+                version = 6
+
+            if version < 7:
+                hot_columns = {
+                    row["name"]
+                    for row in conn.execute(
+                        "PRAGMA table_info(hot_context_messages)"
+                    ).fetchall()
+                }
+                if {"message_json", "turn_id"}.issubset(hot_columns):
+                    # Supports reopening a database whose v7 table was already
+                    # created but whose migration marker was not committed.
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_hot_context_child_message
+                            ON hot_context_messages(child_id, id)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX IF NOT EXISTS idx_hot_context_child_turn
+                            ON hot_context_messages(child_id, turn_id, id)
+                        """
+                    )
+                else:
+                    legacy_rows = conn.execute(
+                        """
+                        SELECT id, child_id, role, content, created_at
+                        FROM hot_context_messages
+                        ORDER BY child_id, id
+                        """
+                    ).fetchall()
+                    migrated_rows = []
+                    current_child = None
+                    current_turn_id = None
+                    for legacy in legacy_rows:
+                        child_id = legacy["child_id"]
+                        role = legacy["role"]
+                        if child_id != current_child or role == "user" or current_turn_id is None:
+                            current_child = child_id
+                            current_turn_id = f"legacy-{child_id}-{legacy['id']}"
+                        message = {"role": role, "content": legacy["content"]}
+                        migrated_rows.append(
+                            (
+                                legacy["id"],
+                                child_id,
+                                role,
+                                legacy["content"],
+                                json.dumps(message, ensure_ascii=False, separators=(",", ":")),
+                                current_turn_id,
+                                legacy["created_at"],
+                            )
+                        )
+
+                    conn.execute("DROP INDEX IF EXISTS idx_hot_context_child_message")
+                    conn.execute(
+                        "ALTER TABLE hot_context_messages RENAME TO hot_context_messages_v6"
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE hot_context_messages (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            child_id TEXT NOT NULL
+                                REFERENCES child_profiles(id) ON DELETE CASCADE,
+                            role TEXT NOT NULL
+                                CHECK(role IN ('user', 'assistant', 'tool')),
+                            content TEXT NOT NULL DEFAULT '',
+                            message_json TEXT NOT NULL,
+                            turn_id TEXT NOT NULL,
+                            created_at INTEGER NOT NULL
+                        )
+                        """
+                    )
+                    if migrated_rows:
+                        conn.executemany(
+                            """
+                            INSERT INTO hot_context_messages(
+                                id, child_id, role, content, message_json, turn_id, created_at
+                            ) VALUES(?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            migrated_rows,
+                        )
+                    conn.execute("DROP TABLE hot_context_messages_v6")
+                    conn.execute(
+                        """
+                        CREATE INDEX idx_hot_context_child_message
+                            ON hot_context_messages(child_id, id)
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE INDEX idx_hot_context_child_turn
+                            ON hot_context_messages(child_id, turn_id, id)
+                        """
+                    )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (7, int(time.time())),
                 )
         self._secure_database_files()
 
@@ -749,46 +849,197 @@ class IdentityStore:
             raise ValidationError(f"{field} is too long")
         return content
 
+    @classmethod
+    def _normalize_hot_context_message(cls, value) -> tuple[dict, str, str]:
+        if not isinstance(value, dict):
+            raise ValidationError("hot context message must be an object")
+        message = dict(value)
+        role = message.get("role")
+        if role not in ("user", "assistant", "tool"):
+            raise ValidationError("hot context message role is invalid")
+
+        content = message.get("content")
+        if role == "user":
+            content = cls._hot_context_content(content, field="user message")
+            message["content"] = content
+        elif role == "assistant":
+            if content is not None and not isinstance(content, str):
+                raise ValidationError("assistant message content must be text or null")
+            if isinstance(content, str) and len(content) > 20_000:
+                raise ValidationError("assistant message is too long")
+            tool_calls = message.get("tool_calls")
+            if tool_calls is not None and not isinstance(tool_calls, list):
+                raise ValidationError("assistant tool_calls must be a list")
+            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+                raise ValidationError("assistant message must contain text or tool calls")
+        else:
+            if not isinstance(content, str):
+                raise ValidationError("tool message content must be text")
+            if len(content) > 500_000:
+                raise ValidationError("tool message is too long")
+            if not str(message.get("tool_call_id") or "").strip():
+                raise ValidationError("tool message tool_call_id is required")
+            if not str(message.get("name") or "").strip():
+                raise ValidationError("tool message name is required")
+
+        try:
+            message_json = json.dumps(
+                message, ensure_ascii=False, separators=(",", ":")
+            )
+        except (TypeError, ValueError) as error:
+            raise ValidationError("hot context message must be JSON serializable") from error
+        if len(message_json) > 600_000:
+            raise ValidationError("hot context message is too large")
+        content_column = content if isinstance(content, str) else ""
+        return message, content_column, message_json
+
+    @staticmethod
+    def _recent_hot_context_turn_ids(conn, child_id: str, message_limit: int) -> list[str]:
+        turns = conn.execute(
+            """
+            SELECT turn_id, COUNT(*) AS message_count, MAX(id) AS last_id
+            FROM hot_context_messages
+            WHERE child_id = ?
+            GROUP BY turn_id
+            ORDER BY last_id DESC
+            """,
+            (child_id,),
+        ).fetchall()
+        kept = []
+        kept_messages = 0
+        for turn in turns:
+            turn_count = int(turn["message_count"])
+            if kept and kept_messages + turn_count > message_limit:
+                break
+            kept.append(turn["turn_id"])
+            kept_messages += turn_count
+        return kept
+
+    @staticmethod
+    def _decode_hot_context_rows(rows) -> list[dict]:
+        messages = []
+        for row in rows:
+            try:
+                message = json.loads(row["message_json"])
+                if not isinstance(message, dict):
+                    raise ValueError("message_json is not an object")
+            except (json.JSONDecodeError, TypeError, ValueError):
+                message = {"role": row["role"], "content": row["content"]}
+            messages.append(message)
+        return messages
+
     def load_hot_context(self, child_id: str, *, limit: int = 20) -> list[dict]:
         message_limit = max(1, min(int(limit), 100))
+        child_key = str(child_id or "")
         with self._connect() as conn:
+            kept_turn_ids = self._recent_hot_context_turn_ids(
+                conn, child_key, message_limit
+            )
+            if not kept_turn_ids:
+                return []
+            placeholders = ",".join("?" for _ in kept_turn_ids)
             rows = conn.execute(
-                """
-                SELECT role, content
-                FROM (
-                    SELECT id, role, content
-                    FROM hot_context_messages
-                    WHERE child_id = ?
-                    ORDER BY id DESC
-                    LIMIT ?
-                )
+                f"""
+                SELECT role, content, message_json
+                FROM hot_context_messages
+                WHERE child_id = ? AND turn_id IN ({placeholders})
                 ORDER BY id
                 """,
-                (str(child_id or ""), message_limit),
+                (child_key, *kept_turn_ids),
             ).fetchall()
-        return [{"role": row["role"], "content": row["content"]} for row in rows]
+        return self._decode_hot_context_rows(rows)
 
     def get_hot_context_excess(self, child_id: str, *, limit: int = 20) -> list[dict]:
-        """返回超过 limit 数量、即将被滚动淘汰的旧对话（用于异步记忆抽取抢救）。
-        子查询需包含 id 排序依据。"""
-        message_limit = max(2, min(int(limit), 100))
+        """Return complete old turns that fall outside the hot-context limit."""
+        message_limit = max(1, min(int(limit), 100))
+        child_key = str(child_id or "")
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT role, content
-                FROM (
-                    SELECT id, role, content
+            kept_turn_ids = self._recent_hot_context_turn_ids(
+                conn, child_key, message_limit
+            )
+            if kept_turn_ids:
+                placeholders = ",".join("?" for _ in kept_turn_ids)
+                rows = conn.execute(
+                    f"""
+                    SELECT role, content, message_json
+                    FROM hot_context_messages
+                    WHERE child_id = ? AND turn_id NOT IN ({placeholders})
+                    ORDER BY id
+                    """,
+                    (child_key, *kept_turn_ids),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT role, content, message_json
                     FROM hot_context_messages
                     WHERE child_id = ?
-                    ORDER BY id DESC
-                    LIMIT -1 OFFSET ?
-                )
+                    ORDER BY id
+                    """,
+                    (child_key,),
+                ).fetchall()
+        return self._decode_hot_context_rows(rows)
+
+    def append_hot_context_messages(
+        self,
+        child_id: str,
+        messages: list[dict],
+        *,
+        limit: int = 20,
+        turn_id: str | None = None,
+    ) -> list[dict]:
+        """Persist one complete turn and prune only at whole-turn boundaries."""
+        if not isinstance(messages, list) or not messages:
+            raise ValidationError("hot context messages must be a non-empty list")
+        message_limit = max(1, min(int(limit), 100))
+        normalized = [self._normalize_hot_context_message(message) for message in messages]
+        turn_key = str(turn_id or uuid.uuid4().hex).strip()
+        if not turn_key or len(turn_key) > 200:
+            raise ValidationError("hot context turn_id is invalid")
+        now = int(time.time())
+        child_key = str(child_id or "")
+        pruned_rows = []
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            child = conn.execute(
+                "SELECT 1 FROM child_profiles WHERE id = ? AND active = 1",
+                (child_key,),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("active child profile is required")
+            conn.executemany(
+                """
+                INSERT INTO hot_context_messages(
+                    child_id, role, content, message_json, turn_id, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (child_key, message["role"], content, message_json, turn_key, now)
+                    for message, content, message_json in normalized
+                ],
+            )
+            kept_turn_ids = self._recent_hot_context_turn_ids(
+                conn, child_key, message_limit
+            )
+            placeholders = ",".join("?" for _ in kept_turn_ids)
+            pruned_rows = conn.execute(
+                f"""
+                SELECT role, content, message_json
+                FROM hot_context_messages
+                WHERE child_id = ? AND turn_id NOT IN ({placeholders})
                 ORDER BY id
                 """,
-                (str(child_id or ""), message_limit),
+                (child_key, *kept_turn_ids),
             ).fetchall()
-        return [{"role": row["role"], "content": row["content"]} for row in rows]
-
+            conn.execute(
+                f"""
+                DELETE FROM hot_context_messages
+                WHERE child_id = ? AND turn_id NOT IN ({placeholders})
+                """,
+                (child_key, *kept_turn_ids),
+            )
+        self._secure_database_files()
+        return self._decode_hot_context_rows(pruned_rows)
 
     def append_hot_context_turn(
         self,
@@ -798,45 +1049,14 @@ class IdentityStore:
         *,
         limit: int = 20,
     ) -> None:
-        message_limit = max(2, min(int(limit), 100))
-        user_message = self._hot_context_content(user_content, field="user message")
-        assistant_message = self._hot_context_content(
-            assistant_content, field="assistant message"
+        self.append_hot_context_messages(
+            child_id,
+            [
+                {"role": "user", "content": user_content},
+                {"role": "assistant", "content": assistant_content},
+            ],
+            limit=limit,
         )
-        now = int(time.time())
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            child = conn.execute(
-                "SELECT 1 FROM child_profiles WHERE id = ? AND active = 1",
-                (str(child_id or ""),),
-            ).fetchone()
-            if child is None:
-                raise AuthorizationError("active child profile is required")
-            conn.executemany(
-                """
-                INSERT INTO hot_context_messages(child_id, role, content, created_at)
-                VALUES(?, ?, ?, ?)
-                """,
-                (
-                    (child_id, "user", user_message, now),
-                    (child_id, "assistant", assistant_message, now),
-                ),
-            )
-            conn.execute(
-                """
-                DELETE FROM hot_context_messages
-                WHERE child_id = ?
-                  AND id NOT IN (
-                      SELECT id
-                      FROM hot_context_messages
-                      WHERE child_id = ?
-                      ORDER BY id DESC
-                      LIMIT ?
-                  )
-                """,
-                (child_id, child_id, message_limit),
-            )
-        self._secure_database_files()
 
     @staticmethod
     def _memory_fingerprint(*parts: str) -> str:

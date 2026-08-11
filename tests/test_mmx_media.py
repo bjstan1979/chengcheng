@@ -280,9 +280,84 @@ class MmxMusicClientTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out=Path(td)/'song.audio'
             mime=MmxMusicClient(runner=runner,which=lambda _:'/usr/bin/mmx').generate_song(
-                '温暖儿童民谣','[Verse]\n一起看星星',out)
+                '温暖儿童民谣','[Verse]\n一起看星星',out,vocals='柔和女声')
             self.assertEqual('audio/mpeg',mime)
             self.assertEqual(0o600,stat.S_IMODE(out.stat().st_mode))
         command,kwargs=calls[0]
-        self.assertIn('--lyrics-file',command);self.assertNotIn('一起看星星',' '.join(command))
+        self.assertIn('--lyrics-file',command);self.assertIn('--vocals',command);self.assertNotIn('一起看星星',' '.join(command))
         self.assertEqual('[Verse]\n一起看星星'.encode(),kwargs['input'])
+
+    def test_stream_song_uses_raw_stdout_and_allows_vocal_choice(self):
+        from chengcheng.mmx_media import MmxMusicClient
+
+        calls = []
+
+        class FakeInput:
+            def __init__(self):
+                self.data = bytearray()
+                self.closed = False
+
+            def write(self, data):
+                self.data.extend(data)
+                return len(data)
+
+            def close(self):
+                self.closed = True
+
+        class FakeOutput:
+            def __init__(self):
+                self.chunks = [b"ID3first-", b"second", b""]
+                self.closed = False
+
+            def read(self, _size):
+                return self.chunks.pop(0)
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeInput()
+                self.stdout = FakeOutput()
+                self.return_code = None
+
+            def wait(self):
+                self.return_code = 0
+                return 0
+
+            def poll(self):
+                return self.return_code
+
+            def kill(self):
+                self.return_code = -9
+
+        process = FakeProcess()
+
+        def popen(command, **kwargs):
+            calls.append((list(command), dict(kwargs)))
+            return process
+
+        client = MmxMusicClient(
+            popen=popen, which=lambda _command: "/usr/bin/mmx", timeout=5
+        )
+        chunks = list(client.stream_song(
+            "欢快儿童流行乐",
+            "[Verse]\n小恐龙去上学",
+            vocals="清澈活泼的年轻女声，中文吐字清楚",
+        ))
+
+        self.assertEqual(b"ID3first-second", b"".join(chunks))
+        command, kwargs = calls[0]
+        self.assertIn("--stream", command)
+        self.assertNotIn("--out", command)
+        self.assertEqual(
+            "清澈活泼的年轻女声，中文吐字清楚",
+            command[command.index("--vocals") + 1],
+        )
+        self.assertNotIn("小恐龙去上学", " ".join(command))
+        self.assertEqual(
+            "[Verse]\n小恐龙去上学".encode(), bytes(process.stdin.data)
+        )
+        self.assertEqual(subprocess.PIPE, kwargs["stdin"])
+        self.assertEqual(subprocess.PIPE, kwargs["stdout"])
+        self.assertEqual(subprocess.DEVNULL, kwargs["stderr"])

@@ -271,13 +271,16 @@ class FrontendIdentityContractTests(unittest.TestCase):
         for contract in (
             "function safeMediaAssetUrl",
             "url.origin!==window.location.origin",
-            "/^\\/api\\/media\\/assets\\/[A-Za-z0-9_-]{20,80}$/",
+            "const route=kind==='stream'?'streams':'assets'",
+            "new RegExp(`^/api/media/${route}/[A-Za-z0-9_-]{20,80}$`)",
             "function renderMediaJob",
             "function pollMediaJob",
             "function appendMediaJobs",
+            "function revealMediaCard(card)",
             "credentials:'same-origin'",
             "image.alt='橙橙生成的图片'",
-            "image.loading='lazy'",
+            "image.loading='eager'",
+            "image.addEventListener('load',()=>revealMediaCard(card)",
             "appendMediaJobs(bubbleBody,opts.media)",
             "media:Array.isArray(d.media)?d.media:[]",
         ):
@@ -304,9 +307,13 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "job.kind==='song'",
             "document.createElement('audio')",
             "audio.controls=true",
-            "audio.preload='metadata'",
+            "function safeMediaStreamUrl",
+            "audio.preload='auto'",
+            "audio.setAttribute('playsinline','')",
+            "data-song-player",
+            "attempt>=240",
             "['image','song'].includes(job.kind)",
-            "橙橙正在唱歌",
+            "点播放就能边生成边听",
         ):
             self.assertIn(contract,self.html)
 

@@ -34,13 +34,16 @@ class FakeImageClient:
 
 
 class FakeMusicClient:
-    def validate_request(self, prompt, lyrics):
-        return prompt.strip(), lyrics.strip()
+    def __init__(self):
+        self.calls = []
 
-    def generate_song(self, prompt, lyrics, output_path, *, max_output_bytes):
-        Path(output_path).write_bytes(b"ID3private-song")
-        Path(output_path).chmod(0o600)
-        return "audio/mpeg"
+    def validate_request(self, prompt, lyrics, vocals=""):
+        return prompt.strip(), lyrics.strip(), vocals.strip()
+
+    def stream_song(self, prompt, lyrics, *, vocals=""):
+        self.calls.append((prompt, lyrics, vocals))
+        yield b"ID3private-"
+        yield b"song"
 
 
 class MediaJobManagerTests(unittest.TestCase):
@@ -145,12 +148,42 @@ class MediaJobManagerTests(unittest.TestCase):
 
     def test_song_job_returns_private_audio_asset(self):
         with tempfile.TemporaryDirectory() as td:
-            manager=MediaJobManager(Path(td)/"media",image_client=FakeImageClient(),music_client=FakeMusicClient())
-            job=manager.create_song_job("child-a","温暖儿童歌曲","[Verse]\n一起去旅行","星星旅行歌")
-            ready=self.wait_for_terminal(manager,"child-a",job["job_id"])
-            self.assertEqual("song",ready["kind"]);self.assertEqual("星星旅行歌",ready["title"])
-            data,mime=manager.get_asset("child-a",job["job_id"])
-            self.assertTrue(data.startswith(b"ID3"));self.assertEqual("audio/mpeg",mime)
+            music = FakeMusicClient()
+            manager = MediaJobManager(
+                Path(td) / "media",
+                image_client=FakeImageClient(),
+                music_client=music,
+            )
+            job = manager.create_song_job(
+                "child-a",
+                "温暖儿童歌曲",
+                "[Verse]\n一起去旅行",
+                "星星旅行歌",
+                "清澈活泼的女声",
+            )
+            self.assertEqual(
+                f"/api/media/streams/{job['job_id']}", job["stream_url"]
+            )
+            ready = self.wait_for_terminal(manager, "child-a", job["job_id"])
+            self.assertEqual("song", ready["kind"])
+            self.assertEqual("星星旅行歌", ready["title"])
+            self.assertEqual(
+                [(
+                    "温暖儿童歌曲",
+                    "[Verse]\n一起去旅行",
+                    "清澈活泼的女声",
+                )],
+                music.calls,
+            )
+            streamed = b"".join(
+                manager.open_song_stream("child-a", job["job_id"])
+            )
+            self.assertEqual(b"ID3private-song", streamed)
+            data, mime = manager.get_asset("child-a", job["job_id"])
+            self.assertEqual(b"ID3private-song", data)
+            self.assertEqual("audio/mpeg", mime)
+            with self.assertRaises(MediaJobAuthorizationError):
+                manager.open_song_stream("child-b", job["job_id"])
 
 
 if __name__ == "__main__":

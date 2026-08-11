@@ -88,7 +88,7 @@ class IdentityStoreTests(unittest.TestCase):
             conn.execute("DROP TABLE long_term_memories")
             conn.execute("DROP INDEX idx_hot_context_child_message")
             conn.execute("DROP TABLE hot_context_messages")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (2, 3, 4, 5, 6, 7)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
@@ -109,7 +109,7 @@ class IdentityStoreTests(unittest.TestCase):
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (3, 4, 5, 6, 7)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
@@ -122,6 +122,78 @@ class IdentityStoreTests(unittest.TestCase):
         )
         self.assertEqual([], migrated.recall_memories(child["child_id"]))
 
+    def test_version_six_database_migrates_hot_context_with_ids_and_turns(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="迁移工具轨迹", access_code="123456"
+        )
+        self.store.append_hot_context_turn(
+            child["child_id"], "旧问题", "旧回答"
+        )
+        with sqlite3.connect(self.db_path) as conn:
+            expected_rows = conn.execute(
+                """
+                SELECT id, child_id, role, content, created_at
+                FROM hot_context_messages
+                ORDER BY id
+                """
+            ).fetchall()
+            conn.execute("DROP INDEX idx_hot_context_child_turn")
+            conn.execute("DROP INDEX idx_hot_context_child_message")
+            conn.execute(
+                "ALTER TABLE hot_context_messages RENAME TO hot_context_messages_v7"
+            )
+            conn.execute(
+                """
+                CREATE TABLE hot_context_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                    content TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.executemany(
+                """
+                INSERT INTO hot_context_messages(id, child_id, role, content, created_at)
+                VALUES(?, ?, ?, ?, ?)
+                """,
+                expected_rows,
+            )
+            conn.execute("DROP TABLE hot_context_messages_v7")
+            conn.execute(
+                """
+                CREATE INDEX idx_hot_context_child_message
+                    ON hot_context_messages(child_id, id)
+                """
+            )
+            conn.execute("DELETE FROM schema_migrations WHERE version = 7")
+
+        migrated = IdentityStore(self.db_path, scrypt_n=2**10)
+        self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
+        self.assertEqual(
+            [
+                {"role": "user", "content": "旧问题"},
+                {"role": "assistant", "content": "旧回答"},
+            ],
+            migrated.load_hot_context(child["child_id"]),
+        )
+        with migrated._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, role, message_json, turn_id
+                FROM hot_context_messages
+                ORDER BY id
+                """
+            ).fetchall()
+        self.assertEqual([row[0] for row in expected_rows], [row["id"] for row in rows])
+        self.assertEqual(1, len({row["turn_id"] for row in rows}))
+        self.assertEqual(
+            {"role": "user", "content": "旧问题"},
+            json.loads(rows[0]["message_json"]),
+        )
+
     def test_version_four_database_adds_avatar_columns_without_losing_profiles(self):
         _, parent = self._parent()
         child = self.store.create_child(
@@ -131,7 +203,7 @@ class IdentityStoreTests(unittest.TestCase):
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image_mime")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image")
-            conn.execute("DELETE FROM schema_migrations WHERE version IN (5, 6)")
+            conn.execute("DELETE FROM schema_migrations WHERE version IN (5, 6, 7)")
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
@@ -306,6 +378,110 @@ class IdentityStoreTests(unittest.TestCase):
         reopened = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(first_history, reopened.load_hot_context(first["child_id"]))
 
+    def test_hot_context_round_trips_complete_tool_trace_after_restart(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="工具轨迹", access_code="333333"
+        )
+        trace = [
+            {"role": "user", "content": "帮我画一只老虎"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call-image-1",
+                    "type": "function",
+                    "function": {
+                        "name": "generate_image",
+                        "arguments": json.dumps({
+                            "prompt": "森林里微笑的大老虎",
+                            "aspect_ratio": "1:1",
+                        }, ensure_ascii=False),
+                    },
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-image-1",
+                "name": "generate_image",
+                "content": json.dumps({
+                    "job": {"job_id": "image-job-1", "status": "queued"}
+                }, ensure_ascii=False),
+            },
+            {"role": "assistant", "content": "好呀，我正在画！"},
+        ]
+        self.assertEqual(
+            [],
+            self.store.append_hot_context_messages(
+                child["child_id"], trace, limit=20, turn_id="turn-image-1"
+            ),
+        )
+        self.assertEqual(trace, self.store.load_hot_context(child["child_id"]))
+
+        reopened = IdentityStore(self.db_path, scrypt_n=2**10)
+        self.assertEqual(trace, reopened.load_hot_context(child["child_id"]))
+        with reopened._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, message_json, turn_id
+                FROM hot_context_messages
+                WHERE child_id = ?
+                ORDER BY id
+                """,
+                (child["child_id"],),
+            ).fetchall()
+        self.assertEqual(["user", "assistant", "tool", "assistant"], [r["role"] for r in rows])
+        self.assertEqual({"turn-image-1"}, {r["turn_id"] for r in rows})
+        self.assertEqual(trace, [json.loads(r["message_json"]) for r in rows])
+
+    def test_hot_context_pruning_never_splits_a_tool_turn(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="完整裁剪", access_code="444444"
+        )
+        for turn in range(3):
+            self.store.append_hot_context_turn(
+                child["child_id"], f"user-{turn}", f"assistant-{turn}", limit=20
+            )
+        trace = [
+            {"role": "user", "content": "搜索今天的新闻"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call-search-1",
+                    "type": "function",
+                    "function": {
+                        "name": "web_search",
+                        "arguments": json.dumps({"query": "今天的新闻"}, ensure_ascii=False),
+                    },
+                }],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call-search-1",
+                "name": "web_search",
+                "content": json.dumps({"results": []}, ensure_ascii=False),
+            },
+            {"role": "assistant", "content": "我查完啦。"},
+        ]
+        pruned = self.store.append_hot_context_messages(
+            child["child_id"], trace, limit=5, turn_id="turn-search-1"
+        )
+        self.assertEqual(6, len(pruned))
+        self.assertEqual(trace, self.store.load_hot_context(child["child_id"], limit=5))
+
+        self.store.append_hot_context_turn(
+            child["child_id"], "下一问", "下一答", limit=5
+        )
+        self.assertEqual(
+            [
+                {"role": "user", "content": "下一问"},
+                {"role": "assistant", "content": "下一答"},
+            ],
+            self.store.load_hot_context(child["child_id"], limit=5),
+        )
+
     def test_long_term_memories_are_scoped_structured_and_parent_visible(self):
         _, parent = self._parent()
         first = self.store.create_child(
@@ -454,7 +630,7 @@ class IdentityHttpTests(unittest.TestCase):
             lockout_seconds=60,
             scrypt_n=2**10,
         )
-        cls.httpd = cls.server_module.HTTPServer(
+        cls.httpd = cls.server_module.ChengChengHTTPServer(
             ("127.0.0.1", 0), cls.server_module.H
         )
         cls.port = cls.httpd.server_address[1]
@@ -744,6 +920,10 @@ class IdentityHttpTests(unittest.TestCase):
                 self.get_job(child_id, job_id)
                 return b"\x89PNG\r\n\x1a\nprivate", "image/png"
 
+            def open_song_stream(self, child_id, job_id):
+                self.get_job(child_id, job_id)
+                return iter((b"ID3", b"streamed-song"))
+
         self_server = self.server_module
         original_media_manager = self.server_module._MEDIA_JOB_MANAGER
         self.server_module._MEDIA_JOB_MANAGER = FakeMediaManager()
@@ -785,6 +965,19 @@ class IdentityHttpTests(unittest.TestCase):
             self.assertEqual("image/png", headers["Content-Type"])
             self.assertEqual("nosniff", headers["X-Content-Type-Options"])
             self.assertNotIn("Access-Control-Allow-Origin", headers)
+
+            status, stream, headers = self.request(
+                "GET",
+                f"/api/media/streams/{media_job_id}",
+                cookie=child_cookie,
+                decode_json=False,
+            )
+            self.assertEqual(200, status)
+            self.assertEqual(b"ID3streamed-song", stream)
+            self.assertEqual("audio/mpeg", headers["Content-Type"])
+            self.assertEqual("chunked", headers["Transfer-Encoding"])
+            self.assertEqual("no-store", headers["Cache-Control"])
+            self.assertNotIn("Access-Control-Allow-Origin", headers)
         finally:
             self.server_module._MEDIA_JOB_MANAGER = original_media_manager
 
@@ -803,6 +996,32 @@ class IdentityHttpTests(unittest.TestCase):
                         "snippet": "来源摘要",
                         "date": "2026-08-11",
                     }],
+                    trace_messages=[
+                        {"role": "user", "content": "first-child-message"},
+                        {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "call-search-http",
+                                "type": "function",
+                                "function": {
+                                    "name": "web_search",
+                                    "arguments": json.dumps({
+                                        "query": "first-child-message"
+                                    }),
+                                },
+                            }],
+                        },
+                        {
+                            "role": "tool",
+                            "tool_call_id": "call-search-http",
+                            "name": "web_search",
+                            "content": json.dumps({
+                                "results": [{"title": "测试来源"}]
+                            }, ensure_ascii=False),
+                        },
+                        {"role": "assistant", "content": "reply-1"},
+                    ],
                 )
             return f"reply-{reply_number}"
 
@@ -842,6 +1061,28 @@ class IdentityHttpTests(unittest.TestCase):
             self.assertEqual(
                 [
                     {"role": "user", "content": "first-child-message"},
+                    {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call-search-http",
+                            "type": "function",
+                            "function": {
+                                "name": "web_search",
+                                "arguments": json.dumps({
+                                    "query": "first-child-message"
+                                }),
+                            },
+                        }],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call-search-http",
+                        "name": "web_search",
+                        "content": json.dumps({
+                            "results": [{"title": "测试来源"}]
+                        }, ensure_ascii=False),
+                    },
                     {"role": "assistant", "content": "reply-1"},
                     {"role": "user", "content": "after-restart"},
                 ],
@@ -946,6 +1187,16 @@ class IdentityHttpTests(unittest.TestCase):
         finally:
             self.server_module.requests.post = original_post
         self.assertEqual("我记得咪咪。", tool_reply)
+        self.assertEqual(
+            ["user", "assistant", "tool", "assistant"],
+            [message["role"] for message in tool_reply.trace_messages],
+        )
+        self.assertEqual(
+            request_payloads[1]["messages"][-2:],
+            tool_reply.trace_messages[1:3],
+        )
+        self.assertEqual("call-recall", tool_reply.trace_messages[2]["tool_call_id"])
+        self.assertEqual("recall_memories", tool_reply.trace_messages[2]["name"])
         self.assertEqual("auto", request_payloads[0]["tool_choice"])
         self.assertIn(
             "涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆",
@@ -1158,6 +1409,41 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual("invalid_json", payload["error"])
         self.assertNotIn("Access-Control-Allow-Origin", headers)
 
+    def test_explicit_capability_requests_choose_real_tools_without_prompt_changes(self):
+        choose = self.server_module.preferred_chat_tool
+        self.assertEqual(
+            "generate_image",
+            choose([{"role": "user", "content": "橙橙，帮我生成一张老虎的真实图片"}]),
+        )
+        self.assertEqual(
+            "generate_image",
+            choose([{"role": "user", "content": "帮我画一张月球机器人"}]),
+        )
+        self.assertEqual(
+            "generate_image",
+            choose([{"role": "user", "content": "橙橙，我想看大老虎的图片"}]),
+        )
+        self.assertEqual(
+            "web_search",
+            choose([{"role": "user", "content": "搜下拉布布的新闻"}]),
+        )
+        self.assertEqual(
+            "generate_song_audio",
+            choose([{"role": "user", "content": "创作一首关于小星星的儿童歌曲"}]),
+        )
+        self.assertIsNone(
+            choose([{"role": "user", "content": "帮我写一首歌的歌词"}])
+        )
+        self.assertIsNone(
+            choose([{
+                "role": "user",
+                "content": (
+                    "这张图片里是什么？\n\n孩子刚刚上传了一张图片，"
+                    "图片识别结果如下：一只老虎"
+                ),
+            }])
+        )
+
     def test_memory_chat_exposes_mmx_web_search_and_carries_sources(self):
         source = {
             "title": "今天的太空新闻",
@@ -1318,6 +1604,11 @@ class IdentityHttpTests(unittest.TestCase):
             [("child-image-test", "一只橙色机器人在月球画画", "16:9")],
             manager.calls,
         )
+        self.assertEqual(
+            {"type": "function", "function": {"name": "generate_image"}},
+            payloads[0]["tool_choice"],
+        )
+        self.assertEqual("auto", payloads[1]["tool_choice"])
         self.assertIn(
             "generate_image",
             [tool["function"]["name"] for tool in payloads[0]["tools"]],
@@ -1339,8 +1630,8 @@ class IdentityHttpTests(unittest.TestCase):
             def __init__(self):
                 self.calls = []
 
-            def create_song_job(self, child_id, prompt, lyrics, title):
-                self.calls.append((child_id, prompt, lyrics, title))
+            def create_song_job(self, child_id, prompt, lyrics, title, vocals):
+                self.calls.append((child_id, prompt, lyrics, title, vocals))
                 return dict(job)
 
         responses = [
@@ -1355,6 +1646,7 @@ class IdentityHttpTests(unittest.TestCase):
                             "arguments": json.dumps({
                                 "prompt": "欢快温暖的儿童歌曲，女声，轻快木琴伴奏",
                                 "lyrics": "小星星眨呀眨，陪我一起出发",
+                                "vocals": "清澈活泼的年轻女声，中文吐字清楚",
                                 "title": "星星出发啦",
                             }, ensure_ascii=False),
                         },
@@ -1403,9 +1695,15 @@ class IdentityHttpTests(unittest.TestCase):
                 "欢快温暖的儿童歌曲，女声，轻快木琴伴奏",
                 "小星星眨呀眨，陪我一起出发",
                 "星星出发啦",
+                "清澈活泼的年轻女声，中文吐字清楚",
             )],
             manager.calls,
         )
+        self.assertEqual(
+            {"type": "function", "function": {"name": "generate_song_audio"}},
+            payloads[0]["tool_choice"],
+        )
+        self.assertEqual("auto", payloads[1]["tool_choice"])
         song_tool = next(
             tool["function"] for tool in payloads[0]["tools"]
             if tool["function"]["name"] == "generate_song_audio"
@@ -1416,6 +1714,11 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertIn(
             "将被实际演唱",
             song_tool["parameters"]["properties"]["lyrics"]["description"],
+        )
+        self.assertIn("vocals", song_tool["parameters"]["required"])
+        self.assertIn(
+            "由橙橙为这首歌选择",
+            song_tool["parameters"]["properties"]["vocals"]["description"],
         )
         tool_message = payloads[1]["messages"][-1]
         self.assertEqual("generate_song_audio", tool_message["name"])

@@ -946,51 +946,126 @@ function appendSourceCards(container,sources){
   }
 }
 
-function safeMediaAssetUrl(value){
+function safePrivateMediaUrl(value,kind){
   try{
     const url=new URL(String(value||''),window.location.origin);
     if(url.origin!==window.location.origin) return null;
-    if(!/^\/api\/media\/assets\/[A-Za-z0-9_-]{20,80}$/.test(url.pathname)) return null;
+    const route=kind==='stream'?'streams':'assets';
+    const pattern=new RegExp(`^/api/media/${route}/[A-Za-z0-9_-]{20,80}$`);
+    if(!pattern.test(url.pathname)) return null;
     return url.href;
   }catch (_error){ return null; }
 }
 
+function safeMediaAssetUrl(value){ return safePrivateMediaUrl(value,'asset'); }
+function safeMediaStreamUrl(value){ return safePrivateMediaUrl(value,'stream'); }
+
+function revealMediaCard(card){
+  if(!card||!card.isConnected) return;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(!card.isConnected) return;
+    const scroller=card.closest('.bubble-body');
+    if(!scroller) return;
+    const cardRect=card.getBoundingClientRect();
+    const scrollerRect=scroller.getBoundingClientRect();
+    if(cardRect.top<scrollerRect.top||cardRect.bottom>scrollerRect.bottom){
+      scroller.scrollTop+=cardRect.top-scrollerRect.top-8;
+    }
+  }));
+}
+
+function renderSongMediaJob(card,job){
+  const jobId=String(job.job_id||'');
+  if(card.dataset.jobId!==jobId||card.dataset.mediaKind!=='song'){
+    card.replaceChildren();
+    card.dataset.jobId=jobId;
+    card.dataset.mediaKind='song';
+    const title=document.createElement('span');
+    title.className='media-card-title';
+    card.append(title);
+    const status=document.createElement('span');
+    status.className='media-card-status';
+    status.setAttribute('aria-live','polite');
+    card.append(status);
+  }
+  const title=card.querySelector('.media-card-title');
+  const status=card.querySelector('.media-card-status');
+  title.textContent=String(job.title||'橙橙唱的歌');
+
+  const assetUrl=safeMediaAssetUrl(job.asset_url);
+  const streamUrl=safeMediaStreamUrl(job.stream_url);
+  if(assetUrl) card.dataset.assetUrl=assetUrl;
+  let audio=card.querySelector('audio[data-song-player]');
+  const initialUrl=assetUrl||streamUrl;
+  if(!audio&&initialUrl&&job.status!=='failed'){
+    audio=document.createElement('audio');
+    audio.dataset.songPlayer='1';
+    audio.dataset.sourceKind=assetUrl?'asset':'stream';
+    audio.src=initialUrl;
+    audio.controls=true;
+    audio.preload='auto';
+    audio.setAttribute('playsinline','');
+    audio.setAttribute('aria-label',String(job.title||'橙橙唱的歌'));
+    audio.addEventListener('error',()=>{
+      const fallback=String(card.dataset.assetUrl||'');
+      if(fallback&&audio.src!==fallback){
+        audio.dataset.sourceKind='asset';
+        audio.src=fallback;
+        audio.load();
+      }
+    });
+    card.insertBefore(audio,status);
+    audio.load();
+  }
+
+  if(job.status==='failed'){
+    if(audio) audio.remove();
+    status.textContent='这首歌没有生成成功，可以请橙橙再唱一次。';
+  }else if(job.status==='ready'){
+    if(!audio&&assetUrl) renderSongMediaJob(card,{...job,stream_url:null});
+    status.textContent='歌曲已经唱好啦，可以播放和拖动进度。';
+  }else if(job.status==='running'){
+    status.textContent=audio?'橙橙正在唱，点播放就能边生成边听…':'橙橙正在生成歌声…';
+  }else{
+    status.textContent=audio?'歌声正在准备，点播放后会自动接上…':'歌曲正在排队，很快就好…';
+  }
+}
+
 function renderMediaJob(card,job){
   if(!card||!job||typeof job!=='object') return;
+  if(job.kind==='song'){
+    renderSongMediaJob(card,job);
+    return;
+  }
   card.replaceChildren();
   const title=document.createElement('span');
   title.className='media-card-title';
-  title.textContent=job.kind==='song' ? String(job.title||'橙橙唱的歌') : '橙橙画的图';
+  title.textContent='橙橙画的图';
   card.append(title);
   if(job.status==='ready'){
     const assetUrl=safeMediaAssetUrl(job.asset_url);
     if(assetUrl){
-      if(job.kind==='song'){
-        const audio=document.createElement('audio');
-        audio.src=assetUrl; audio.controls=true; audio.preload='metadata';
-        audio.setAttribute('aria-label',String(job.title||'橙橙唱的歌'));
-        card.append(audio);
-      }else{
-        const image=document.createElement('img');
-        image.src=assetUrl;
-        image.alt='橙橙生成的图片';
-        image.loading='lazy';
-        image.decoding='async';
-        card.append(image);
-      }
+      const image=document.createElement('img');
+      image.src=assetUrl;
+      image.alt='橙橙生成的图片';
+      image.loading='eager';
+      image.decoding='async';
+      image.addEventListener('load',()=>revealMediaCard(card),{once:true});
+      card.append(image);
+      revealMediaCard(card);
       return;
     }
   }
   const status=document.createElement('span');
   status.className='media-card-status';
-  if(job.status==='failed') status.textContent=job.kind==='song'?'这首歌没有生成成功，可以请橙橙再唱一次。':'这张图没有画成功，可以请橙橙再试一次。';
-  else if(job.status==='running') status.textContent=job.kind==='song'?'橙橙正在唱歌…':'橙橙正在画图…';
-  else status.textContent=job.kind==='song'?'歌曲正在排队，很快就好…':'图片正在排队，很快就好…';
+  if(job.status==='failed') status.textContent='这张图没有画成功，可以请橙橙再试一次。';
+  else if(job.status==='running') status.textContent='橙橙正在画图…';
+  else status.textContent='图片正在排队，很快就好…';
   card.append(status);
 }
 
 async function pollMediaJob(jobId,card,attempt=0){
-  if(!card||!card.isConnected||attempt>=120) return;
+  if(!card||!card.isConnected||attempt>=240) return;
   try{
     const response=await fetch(`/api/media/jobs/${encodeURIComponent(jobId)}`,{
       cache:'no-store',credentials:'same-origin'
@@ -1022,6 +1097,8 @@ function appendMediaJobs(container,jobs){
   });
   if(section.childElementCount){
     container.append(section);
+    const firstCard=section.querySelector('.media-card');
+    if(firstCard) revealMediaCard(firstCard);
     pending.forEach(([jobId,card])=>pollMediaJob(jobId,card));
   }
 }

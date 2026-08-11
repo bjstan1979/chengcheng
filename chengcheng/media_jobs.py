@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -112,27 +113,49 @@ class MediaJobManager:
         thread.start()
         return self.public_job(job)
 
-    def create_song_job(self, child_id, prompt, lyrics, title="橙橙唱的歌"):
+    def create_song_job(
+        self, child_id, prompt, lyrics, title="橙橙唱的歌", vocals=""
+    ):
         child_id = str(child_id or "").strip()
         if not child_id:
             raise MediaJobAuthorizationError("child identity is required")
         if self.music_client is None:
             raise MediaJobError("music generation is unavailable")
-        prompt, lyrics = self.music_client.validate_request(prompt, lyrics)
+        prompt, lyrics, vocals = self.music_client.validate_request(
+            prompt, lyrics, vocals
+        )
         title = str(title or "橙橙唱的歌").strip()[:120] or "橙橙唱的歌"
         with self._lock:
-            active_jobs = [job for job in self._all_jobs_unlocked()
-                           if job.get("status") in _ACTIVE_STATUSES]
+            active_jobs = [
+                job
+                for job in self._all_jobs_unlocked()
+                if job.get("status") in _ACTIVE_STATUSES
+            ]
             if len(active_jobs) >= self.max_active_total:
                 raise MediaJobBusyError("media queue is full")
-            if sum(1 for job in active_jobs if job.get("child_id") == child_id) >= self.max_active_per_child:
+            child_active = sum(
+                1 for job in active_jobs if job.get("child_id") == child_id
+            )
+            if child_active >= self.max_active_per_child:
                 raise MediaJobBusyError("child already has an active media job")
-            job_id = secrets.token_urlsafe(24); now = _now_iso()
-            job = {"job_id": job_id, "child_id": child_id, "kind": "song",
-                   "title": title, "status": "queued", "created_at": now, "updated_at": now}
+            job_id = secrets.token_urlsafe(24)
+            now = _now_iso()
+            job = {
+                "job_id": job_id,
+                "child_id": child_id,
+                "kind": "song",
+                "title": title,
+                "status": "queued",
+                "created_at": now,
+                "updated_at": now,
+            }
             self._write_job_unlocked(job)
-        threading.Thread(target=self._run_song_job, args=(job_id, prompt, lyrics),
-                         daemon=True, name=f"chengcheng-song-{job_id[:8]}").start()
+        threading.Thread(
+            target=self._run_song_job,
+            args=(job_id, prompt, lyrics, vocals),
+            daemon=True,
+            name=f"chengcheng-song-{job_id[:8]}",
+        ).start()
         return self.public_job(job)
 
     def get_job(self, child_id, job_id):
@@ -160,6 +183,51 @@ class MediaJobManager:
             raise MediaJobNotFoundError("media asset is unavailable") from error
         return data, str(job.get("mime_type") or "application/octet-stream")
 
+    def open_song_stream(self, child_id, job_id):
+        """Return a child-authorized iterator over a growing private MP3 file."""
+        job = self._load_job(job_id)
+        self._authorize(job, child_id)
+        if job.get("kind") != "song":
+            raise MediaJobNotFoundError("song stream is unavailable")
+        if job.get("status") == "failed":
+            raise MediaJobNotFoundError("song stream is unavailable")
+        output_path = self.assets_dir / f"{job_id}.audio"
+
+        def stream():
+            offset = 0
+            while True:
+                try:
+                    with output_path.open("rb") as handle:
+                        handle.seek(offset)
+                        while True:
+                            chunk = handle.read(64 * 1024)
+                            if not chunk:
+                                break
+                            offset += len(chunk)
+                            yield chunk
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return
+
+                try:
+                    current = self._load_job(job_id)
+                except MediaJobNotFoundError:
+                    return
+                status = current.get("status")
+                if status == "failed":
+                    return
+                if status == "ready":
+                    try:
+                        size = output_path.stat().st_size
+                    except OSError:
+                        return
+                    if offset >= size:
+                        return
+                time.sleep(0.08)
+
+        return stream()
+
     def public_job(self, job):
         result = {
             key: job[key]
@@ -168,6 +236,8 @@ class MediaJobManager:
         }
         if job.get("title"):
             result["title"] = job["title"]
+        if job.get("kind") == "song" and job.get("status") in _ACTIVE_STATUSES:
+            result["stream_url"] = f"/api/media/streams/{job['job_id']}"
         if job.get("status") == "ready":
             result["asset_url"] = f"/api/media/assets/{job['job_id']}"
             result["mime_type"] = job.get("mime_type", "image/jpeg")
@@ -201,19 +271,52 @@ class MediaJobManager:
             finally:
                 self._prune_terminal_jobs()
 
-    def _run_song_job(self, job_id, prompt, lyrics):
+    def _run_song_job(self, job_id, prompt, lyrics, vocals):
         with self._worker_slots:
             output_path = self.assets_dir / f"{job_id}.audio"
             try:
                 self._update_job(job_id, status="running")
-                mime_type = self.music_client.generate_song(
-                    prompt, lyrics, output_path, max_output_bytes=self.max_audio_bytes
+                total = 0
+                header = b""
+                fd = os.open(
+                    output_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                    0o600,
                 )
-                self._update_job(job_id, status="ready", asset_filename=output_path.name,
-                                 mime_type=mime_type)
+                with os.fdopen(fd, "wb", buffering=0) as handle:
+                    for chunk in self.music_client.stream_song(
+                        prompt, lyrics, vocals=vocals
+                    ):
+                        if not isinstance(chunk, (bytes, bytearray)) or not chunk:
+                            continue
+                        chunk = bytes(chunk)
+                        total += len(chunk)
+                        if total > self.max_audio_bytes:
+                            raise MediaJobError("generated song is too large")
+                        if len(header) < 4:
+                            header += chunk[: 4 - len(header)]
+                        handle.write(chunk)
+                if total <= 0 or not (
+                    header.startswith(b"ID3")
+                    or (
+                        len(header) >= 2
+                        and header[0] == 0xFF
+                        and header[1] & 0xE0 == 0xE0
+                    )
+                ):
+                    raise MediaJobError("generated song is invalid")
+                output_path.chmod(0o600)
+                self._update_job(
+                    job_id,
+                    status="ready",
+                    asset_filename=output_path.name,
+                    mime_type="audio/mpeg",
+                )
             except Exception:
-                try: output_path.unlink(missing_ok=True)
-                except OSError: pass
+                try:
+                    output_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 self._update_job(job_id, status="failed")
             finally:
                 self._prune_terminal_jobs()

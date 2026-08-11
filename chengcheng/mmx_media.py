@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -319,14 +320,29 @@ class MmxVisionClient:
 
 MAX_MUSIC_PROMPT_CHARACTERS = 2_000
 MAX_MUSIC_LYRICS_CHARACTERS = 3_500
+MAX_MUSIC_VOCALS_CHARACTERS = 500
 DEFAULT_MAX_MUSIC_BYTES = 24 * 1024 * 1024
 
 
-class MmxMusicClient:
-    """Generate one MP3 song while streaming lyrics over stdin."""
+def _is_mpeg_audio_header(header):
+    return header.startswith(b"ID3") or (
+        len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
+    )
 
-    def __init__(self, *, command="mmx", model="music-3.0", timeout=240,
-                 runner=subprocess.run, which=shutil.which):
+
+class MmxMusicClient:
+    """Generate complete or progressively streamed MP3 songs with mmx."""
+
+    def __init__(
+        self,
+        *,
+        command="mmx",
+        model="music-3.0",
+        timeout=240,
+        runner=subprocess.run,
+        popen=subprocess.Popen,
+        which=shutil.which,
+    ):
         self.command = str(command or "mmx").strip()
         self.model = str(model or "music-3.0").strip()
         try:
@@ -334,39 +350,81 @@ class MmxMusicClient:
         except (TypeError, ValueError) as error:
             raise MmxNotConfiguredError("mmx music configuration is incomplete") from error
         self._runner = runner
+        self._popen = popen
         self._which = which
         if not self.command or not self.model or self.timeout <= 0:
             raise MmxNotConfiguredError("mmx music configuration is incomplete")
 
-    def validate_request(self, prompt, lyrics):
+    def validate_request(self, prompt, lyrics, vocals=""):
         if not isinstance(prompt, str) or not prompt.strip():
             raise MmxValidationError("music prompt is required")
         if not isinstance(lyrics, str) or not lyrics.strip():
             raise MmxValidationError("song lyrics are required")
-        prompt, lyrics = prompt.strip(), lyrics.strip()
+        if vocals is None:
+            vocals = ""
+        if not isinstance(vocals, str):
+            raise MmxValidationError("song vocals must be text")
+        prompt, lyrics, vocals = prompt.strip(), lyrics.strip(), vocals.strip()
         if len(prompt) > MAX_MUSIC_PROMPT_CHARACTERS:
             raise MmxValidationError("music prompt is too long")
         if len(lyrics) > MAX_MUSIC_LYRICS_CHARACTERS:
             raise MmxValidationError("song lyrics are too long")
-        return prompt, lyrics
+        if len(vocals) > MAX_MUSIC_VOCALS_CHARACTERS:
+            raise MmxValidationError("song vocals are too long")
+        return prompt, lyrics, vocals
 
-    def generate_song(self, prompt, lyrics, output_path, *, max_output_bytes=DEFAULT_MAX_MUSIC_BYTES):
-        prompt, lyrics = self.validate_request(prompt, lyrics)
+    def _command(self, executable, prompt, vocals, *, stream, output_path=None):
+        command = [
+            executable,
+            "music",
+            "generate",
+            "--prompt",
+            prompt,
+            "--lyrics-file",
+            "-",
+            "--model",
+            self.model,
+        ]
+        if vocals:
+            command.extend(["--vocals", vocals])
+        command.extend(["--format", "mp3"])
+        if stream:
+            command.append("--stream")
+        elif output_path is not None:
+            command.extend(["--out", str(output_path)])
+        command.extend(["--quiet", "--non-interactive"])
+        return command
+
+    def _executable(self):
         executable = self._which(self.command)
         if not executable:
             raise MmxNotConfiguredError("mmx command is not available")
+        return executable
+
+    def generate_song(
+        self,
+        prompt,
+        lyrics,
+        output_path,
+        *,
+        vocals="",
+        max_output_bytes=DEFAULT_MAX_MUSIC_BYTES,
+    ):
+        prompt, lyrics, vocals = self.validate_request(prompt, lyrics, vocals)
+        executable = self._executable()
         output_path = Path(output_path).expanduser().resolve()
         output_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        command = [
-            executable, "music", "generate", "--prompt", prompt,
-            "--lyrics-file", "-", "--model", self.model,
-            "--format", "mp3", "--out", str(output_path),
-            "--quiet", "--non-interactive",
-        ]
+        command = self._command(
+            executable, prompt, vocals, stream=False, output_path=output_path
+        )
         try:
             result = self._runner(
-                command, input=lyrics.encode("utf-8"), stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, timeout=self.timeout, check=False,
+                command,
+                input=lyrics.encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=self.timeout,
+                check=False,
             )
         except subprocess.TimeoutExpired as error:
             raise MmxProviderError("mmx music generation timed out") from error
@@ -380,9 +438,66 @@ class MmxMusicClient:
                 raise MmxProviderError("mmx music generation returned invalid output")
             with output_path.open("rb") as handle:
                 header = handle.read(4)
-            if not (header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0)):
+            if not _is_mpeg_audio_header(header):
                 raise MmxProviderError("mmx music generation returned invalid audio")
             os.chmod(output_path, 0o600)
             return "audio/mpeg"
         except OSError as error:
             raise MmxProviderError("mmx music generation did not create audio") from error
+
+    def stream_song(self, prompt, lyrics, *, vocals=""):
+        """Yield raw MP3 chunks from ``mmx music generate --stream``."""
+        prompt, lyrics, vocals = self.validate_request(prompt, lyrics, vocals)
+        executable = self._executable()
+        command = self._command(executable, prompt, vocals, stream=True)
+        try:
+            process = self._popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except OSError as error:
+            raise MmxProviderError("mmx music generation failed to start") from error
+
+        timed_out = threading.Event()
+
+        def stop_for_timeout():
+            timed_out.set()
+            try:
+                process.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(self.timeout, stop_for_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            if process.stdin is None or process.stdout is None:
+                raise MmxProviderError("mmx music streaming pipes are unavailable")
+            process.stdin.write(lyrics.encode("utf-8"))
+            process.stdin.close()
+            while True:
+                chunk = process.stdout.read(64 * 1024)
+                if not chunk:
+                    break
+                yield bytes(chunk)
+            return_code = process.wait()
+            if timed_out.is_set():
+                raise MmxProviderError("mmx music generation timed out")
+            if return_code != 0:
+                raise MmxProviderError("mmx music generation failed")
+        finally:
+            timer.cancel()
+            try:
+                if process.poll() is None:
+                    process.kill()
+            except OSError:
+                pass
+            for pipe in (getattr(process, "stdin", None), getattr(process, "stdout", None)):
+                try:
+                    if pipe is not None and not pipe.closed:
+                        pipe.close()
+                except OSError:
+                    pass
