@@ -21,7 +21,7 @@
 ├── config.json              # 配置文件（LLM、人格路径、端口、日志）
 ├── chengcheng/              # 橙橙核心
 │   ├── server.py            # 后端（http.server, 127.0.0.1:8899 → deepseek-v4-pro）
-│   ├── speech.py            # MiniMax mmx CLI 文字转语音适配
+│   ├── speech.py            # 浏览器录音转文字 + MiniMax 文字转语音适配
 │   ├── index.html           # 前端原型
 │   ├── persona.md           # 橙橙的"灵魂"（system prompt，人格唯一定义）
 │   ├── mascot.jpg           # 吉祥物形象
@@ -37,20 +37,21 @@
 ## 运行
 
 ```bash
+python3 -m pip install -r requirements.txt
+# 系统还需要 ffmpeg；文字转语音需完成 mmx auth login，并确保 mmx 在 PATH 中
 cd chengcheng
-# 需要先完成 mmx auth login，并确保 mmx 在 PATH 中
 python3 server.py
 # 浏览器打开 http://localhost:8899
 ```
 
-后端从项目根的 `config.json` 读取配置（LLM、mmx 音色、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。中文语音转文字由 Chrome Web Speech API 在浏览器完成，原始录音不进入橙橙后端；文字转语音由后端调用 `mmx speech generate` 并通过 `/dev/stdout` 以内存方式接收，音频只在内存中返回，不写入数据库或文件。
+后端从项目根的 `config.json` 读取配置（LLM、语音、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。中文语音转文字在支持 `MediaRecorder` 的手机浏览器中使用单一录音通道：前端通过本地音量检测判断孩子说完，将这一轮音频作为一次性请求交给后端，后端通过 `ffmpeg` 内存管道转换后调用 Google 语音识别；只有浏览器不支持录音时才退回 Web Speech API。这样可避免 iPhone Chrome/WebKit 连续会话中两套麦克风 API 争用。录音不会写入文件、数据库或日志，响应结束后即丢弃；服务日志只记录音频字节数和识别文字长度。可通过 `speech.transcription_enabled=false` 关闭后端转写。文字转语音仍由后端调用 `mmx speech generate` 并通过 `/dev/stdout` 以内存方式接收。
 
 ## 配置 (config.json)
 
 ```json
 {
   "llm": { "base_url": "...", "api_key": "...", "model": "..." },
-  "speech": { "enabled": true, "command": "mmx", "voice": "Chinese (Mandarin)_Cute_Spirit", "model": "speech-2.8-hd" },
+  "speech": { "enabled": true, "command": "mmx", "voice": "Chinese (Mandarin)_Cute_Spirit", "model": "speech-2.8-hd", "transcription_enabled": true, "ffmpeg_command": "ffmpeg", "transcription_language": "zh-CN" },
   "persona_path": "chengcheng/persona.md",
   "server": { "host": "127.0.0.1", "port": 8899 },
   "quest_log": "chengcheng/quest_generation_log.jsonl"

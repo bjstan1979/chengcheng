@@ -129,13 +129,17 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("object-fit:cover", self.html)
         self.assertIn("[hidden] { display:none !important; }", self.html)
 
+    def test_html_is_not_cached_so_mobile_refresh_receives_voice_fixes(self):
+        server = (HTML_PATH.parent / "server.py").read_text(encoding="utf-8")
+        self.assertIn("headers={'Cache-Control': 'no-store'}", server)
+
     def test_voice_is_one_tap_auto_send_with_text_fallback_and_auto_playback(self):
         for contract in (
             'id="micButton"',
             "点一下话筒开始说话",
             "正在听，说完停一下就会自动发送",
             "micButton.addEventListener('click'",
-            "if(voiceRecognition) stopVoiceRecording(true)",
+            "if(voiceRecordingActive||voiceRecognition) stopVoiceRecording(true)",
             "window.SpeechRecognition||window.webkitSpeechRecognition",
             "recognition.lang='zh-CN'",
             "recognition.continuous=false",
@@ -152,8 +156,16 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertNotIn("micButton.addEventListener('pointerdown'", self.html)
         self.assertNotIn("recognition.continuous=true", self.html)
 
-    def test_voice_recording_is_memory_only_and_handles_permission_and_silence(self):
-        self.assertNotIn("getUserMedia", self.html)
+    def test_voice_recording_is_ephemeral_and_has_server_transcription_fallback(self):
+        for contract in (
+            "navigator.mediaDevices.getUserMedia",
+            "new MediaRecorder",
+            "function stopVoiceMediaCapture",
+            "function transcribeVoiceBlob",
+            "/api/speech/transcribe",
+            "浏览器没返回文字，正在用备用识别",
+        ):
+            self.assertIn(contract, self.html)
         self.assertNotIn("audio_base64", self.html)
         self.assertIn("no-speech", self.html)
         self.assertIn("需要家长在浏览器里允许麦克风", self.html)
@@ -166,6 +178,18 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "正在发送已经听到的话",
             "code==='network'&&retryCount<1",
             "正在自动重试",
+            "if(voiceMediaReady){",
+            "armVoiceFallbackTimer(delay=6500)",
+            "reportVoiceClientEvent('fallback_armed'",
+            "reportVoiceClientEvent('fallback_fired'",
+            "retryVoiceRecognition(recognition)",
+            "failVoiceRecognitionWithoutAudio(recognition)",
+            "function startVoiceActivityWatch(stream)",
+            "reportVoiceClientEvent('media_primary'",
+            "reportVoiceClientEvent('vad_speech'",
+            "armVoiceFallbackTimer(10000)",
+            "/api/speech/client-event",
+            "正在把刚才的声音变成文字",
             "new Error('start-timeout')",
             "},8000)",
             "},20000)",
@@ -214,9 +238,13 @@ class FrontendIdentityContractTests(unittest.TestCase):
         ):
             self.assertIn(contract, self.html)
 
-    def test_voice_backend_uses_mmx_streaming_tts_only(self):
-        self.assertNotIn("/api/speech/transcribe", self.html)
-        self.assertIn("mmx", (HTML_PATH.parent.parent / "chengcheng" / "speech.py").read_text(encoding="utf-8"))
+    def test_voice_backend_keeps_tts_and_stt_audio_out_of_argv_and_storage(self):
+        speech_source = (HTML_PATH.parent.parent / "chengcheng" / "speech.py").read_text(encoding="utf-8")
+        self.assertIn("mmx", speech_source)
+        self.assertIn("GoogleSpeechTranscriber", speech_source)
+        self.assertIn("pipe:0", speech_source)
+        self.assertIn("pipe:1", speech_source)
+        self.assertNotIn("NamedTemporaryFile", speech_source)
 
 
 if __name__ == "__main__":

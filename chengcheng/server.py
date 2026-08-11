@@ -37,6 +37,8 @@ try:
         SpeechNotConfiguredError,
         SpeechProviderError,
         SpeechValidationError,
+        SpeechNoMatchError,
+        GoogleSpeechTranscriber,
         MmxSpeechClient,
     )
 except ImportError:
@@ -58,6 +60,8 @@ except ImportError:
         SpeechNotConfiguredError,
         SpeechProviderError,
         SpeechValidationError,
+        SpeechNoMatchError,
+        GoogleSpeechTranscriber,
         MmxSpeechClient,
     )
 
@@ -86,8 +90,17 @@ _HOT_CONTEXT_LIMIT = max(
 _IDENTITY_STORE = None
 _SPEECH_CONFIG = _CONFIG.get('speech', {})
 _SPEECH_CLIENT = None
+_SPEECH_TRANSCRIBER = None
 _MAX_IDENTITY_REQUEST_BYTES = 800 * 1024
 _MAX_SPEECH_REQUEST_BYTES = 64 * 1024
+_MAX_SPEECH_CLIENT_EVENT_BYTES = 4 * 1024
+_SPEECH_CLIENT_EVENTS = frozenset({
+    'media_request', 'media_ready', 'media_error', 'recognition_start',
+    'recognition_result', 'recognition_error', 'recognition_retry',
+    'fallback_armed', 'fallback_fired', 'media_blob_ready',
+    'media_primary', 'vad_speech',
+})
+_MAX_SPEECH_AUDIO_BYTES = 4 * 1024 * 1024
 _MAX_QUEST_REQUEST_BYTES = 256 * 1024
 
 
@@ -117,6 +130,22 @@ def get_speech_client():
             timeout=_SPEECH_CONFIG.get('timeout_seconds', 45),
         )
     return _SPEECH_CLIENT
+
+
+def get_speech_transcriber():
+    global _SPEECH_TRANSCRIBER
+    if _SPEECH_TRANSCRIBER is None:
+        if (
+            not _SPEECH_CONFIG.get('enabled', False)
+            or not _SPEECH_CONFIG.get('transcription_enabled', True)
+        ):
+            raise SpeechNotConfiguredError('speech transcription is disabled')
+        _SPEECH_TRANSCRIBER = GoogleSpeechTranscriber(
+            command=_SPEECH_CONFIG.get('ffmpeg_command', 'ffmpeg'),
+            language=_SPEECH_CONFIG.get('transcription_language', 'zh-CN'),
+            timeout=_SPEECH_CONFIG.get('transcription_timeout_seconds', 30),
+        )
+    return _SPEECH_TRANSCRIBER
 
 
 def decode_avatar_image(body):
@@ -1687,7 +1716,12 @@ class H(BaseHTTPRequestHandler):
             self._send(200, json.dumps(
                 {"categories": quest_catalog()}, ensure_ascii=False))
         elif self.path in ('/', '/index.html'):
-            self._send(200, HTML, 'text/html; charset=utf-8')
+            self._send(
+                200,
+                HTML,
+                'text/html; charset=utf-8',
+                headers={'Cache-Control': 'no-store'},
+            )
         elif self.path == '/tokens.css':
             self._send(
                 200,
@@ -1734,12 +1768,21 @@ class H(BaseHTTPRequestHandler):
             if self.path.startswith('/api/identity/') and n > _MAX_IDENTITY_REQUEST_BYTES:
                 self._drain_body(n)
                 return self._send_identity_json(413, {'error': 'avatar image must not exceed 500K'})
-            if self.path.startswith('/api/speech/') and n > _MAX_SPEECH_REQUEST_BYTES:
+            if self.path == '/api/speech/transcribe' and n > _MAX_SPEECH_AUDIO_BYTES:
+                self._drain_body(n)
+                return self._send_speech_error(413, 'speech_audio_too_large')
+            if self.path == '/api/speech/client-event' and n > _MAX_SPEECH_CLIENT_EVENT_BYTES:
+                self._drain_body(n)
+                return self._send_speech_error(413, 'client_event_too_large')
+            if self.path == '/api/speech/synthesize' and n > _MAX_SPEECH_REQUEST_BYTES:
                 self._drain_body(n)
                 return self._send_speech_error(413, 'speech_text_too_long')
             if not self.path.startswith('/api/') and n > _MAX_QUEST_REQUEST_BYTES:
                 self._drain_body(n)
                 return self._send(413, json.dumps({"error": "request body too large"}))
+            if self.path == '/api/speech/transcribe':
+                audio = self.rfile.read(n)
+                return self.handle_speech_transcribe(audio)
             if self.path == '/api/identity/logout' and n == 0:
                 body = {}
             else:
@@ -1755,6 +1798,8 @@ class H(BaseHTTPRequestHandler):
             self.handle_identity_post(body)
         elif self.path == '/api/speech/synthesize':
             self.handle_speech_synthesize(body)
+        elif self.path == '/api/speech/client-event':
+            self.handle_speech_client_event(body)
         elif self.path == '/chat':
             self.handle_chat(body)
         elif self.path == '/quest/start':
@@ -2019,6 +2064,70 @@ class H(BaseHTTPRequestHandler):
                 },
                 cors=False,
             )
+        except (
+            AuthenticationError,
+            AuthorizationError,
+            SpeechError,
+        ) as error:
+            return self._handle_speech_error(error)
+
+    def handle_speech_client_event(self, body):
+        try:
+            self._require_child_for_speech()
+            if not isinstance(body, dict):
+                raise SpeechValidationError('body must be an object')
+            event = str(body.get('event', ''))
+            if event not in _SPEECH_CLIENT_EVENTS:
+                raise SpeechValidationError('invalid client event')
+            fields = [f'event={event}']
+            error_name = body.get('error_name')
+            if isinstance(error_name, str) and error_name:
+                safe_error = ''.join(
+                    char for char in error_name[:64]
+                    if char.isalnum() or char in '-_.'
+                )
+                if safe_error:
+                    fields.append(f'error={safe_error}')
+            retry_count = body.get('retry_count')
+            if isinstance(retry_count, int) and 0 <= retry_count <= 3:
+                fields.append(f'retry={retry_count}')
+            media_ready = body.get('media_ready')
+            if isinstance(media_ready, bool):
+                fields.append(f'media_ready={str(media_ready).lower()}')
+            byte_count = body.get('bytes')
+            if isinstance(byte_count, int) and 0 <= byte_count <= _MAX_SPEECH_AUDIO_BYTES:
+                fields.append(f'bytes={byte_count}')
+            print('[speech-client] ' + ' '.join(fields), flush=True)
+            return self._send(
+                200,
+                json.dumps({'ok': True}),
+                headers={'Cache-Control': 'no-store'},
+                cors=False,
+            )
+        except SpeechValidationError:
+            return self._send_speech_error(400, 'invalid_client_event')
+        except (AuthenticationError, AuthorizationError, SpeechError) as error:
+            return self._handle_speech_error(error)
+
+    def handle_speech_transcribe(self, audio):
+        try:
+            self._require_child_for_speech()
+            text = get_speech_transcriber().transcribe(audio)
+            print(
+                f'[speech-stt] ok bytes={len(audio)} chars={len(text)}',
+                flush=True,
+            )
+            return self._send(
+                200,
+                json.dumps({'text': text}, ensure_ascii=False),
+                headers={'Cache-Control': 'no-store'},
+                cors=False,
+            )
+        except SpeechNoMatchError:
+            print(f'[speech-stt] no-match bytes={len(audio)}', flush=True)
+            return self._send_speech_error(422, 'no_speech')
+        except SpeechValidationError:
+            return self._send_speech_error(400, 'invalid_speech_audio')
         except (
             AuthenticationError,
             AuthorizationError,

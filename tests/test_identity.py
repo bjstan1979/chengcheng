@@ -8,6 +8,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from chengcheng.identity import (
@@ -466,13 +467,15 @@ class IdentityHttpTests(unittest.TestCase):
             os.environ["CHENGCHENG_CONFIG_PATH"] = cls.previous_config
         cls.tempdir.cleanup()
 
-    def request(self, method, path, payload=None, cookie=None, raw_body=None, decode_json=True):
+    def request(self, method, path, payload=None, cookie=None, raw_body=None, decode_json=True, content_type=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
         headers = {}
         body = raw_body
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode()
             headers["Content-Type"] = "application/json"
+        if content_type:
+            headers["Content-Type"] = content_type
         if cookie:
             headers["Cookie"] = cookie
         conn.request(method, path, body=body, headers=headers)
@@ -866,6 +869,107 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual(200, status)
         status, _, _ = self.request("GET", "/api/identity/me", cookie=child_cookie)
         self.assertEqual(401, status)
+
+    def test_speech_transcription_requires_child_and_returns_ephemeral_text(self):
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/setup",
+            {"parent_password": "parent-pass-123", "display_name": "测试家庭"},
+        )
+        if status == 409:
+            status, _, headers = self.request(
+                "POST",
+                "/api/identity/parent/login",
+                {"parent_password": "parent-pass-123"},
+            )
+            self.assertEqual(200, status)
+        else:
+            self.assertEqual(201, status)
+        parent_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/children",
+            {"display_name": "姐姐", "access_code": "111111", "avatar": "🌻"},
+            parent_cookie,
+        )
+        self.assertEqual(201, status)
+        child_id = payload["child"]["child_id"]
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/child/login",
+            {"child_id": child_id, "access_code": "111111"},
+        )
+        self.assertEqual(200, status)
+        child_cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+        class FakeTranscriber:
+            def __init__(self):
+                self.audio = None
+
+            def transcribe(self, audio):
+                self.audio = audio
+                return "今天想画画"
+
+        fake = FakeTranscriber()
+        self.server_module._SPEECH_TRANSCRIBER = fake
+        audio = b"browser-audio" * 30
+        try:
+            status, payload, _ = self.request(
+                "POST", "/api/speech/transcribe", raw_body=audio,
+                content_type="audio/webm",
+            )
+            self.assertEqual(401, status)
+            self.assertEqual("authentication_required", payload["error"])
+
+            status, payload, _ = self.request(
+                "POST", "/api/speech/transcribe", raw_body=audio,
+                cookie=parent_cookie, content_type="audio/webm",
+            )
+            self.assertEqual(403, status)
+            self.assertEqual("child_required", payload["error"])
+
+            status, payload, response_headers = self.request(
+                "POST", "/api/speech/transcribe", raw_body=audio,
+                cookie=child_cookie, content_type="audio/webm",
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("今天想画画", payload["text"])
+            self.assertEqual(audio, fake.audio)
+            self.assertEqual("no-store", response_headers["Cache-Control"])
+            self.assertNotIn("Access-Control-Allow-Origin", response_headers)
+
+            with mock.patch("builtins.print") as print_mock:
+                status, payload, response_headers = self.request(
+                    "POST", "/api/speech/client-event",
+                    {
+                        "event": "media_error",
+                        "error_name": "NotReadableError",
+                        "retry_count": 1,
+                        "media_ready": False,
+                        "transcript": "这句话绝不能进入日志",
+                    },
+                    child_cookie,
+                )
+            self.assertEqual(200, status)
+            self.assertTrue(payload["ok"])
+            self.assertEqual("no-store", response_headers["Cache-Control"])
+            rendered_log = " ".join(
+                " ".join(str(arg) for arg in call.args)
+                for call in print_mock.call_args_list
+            )
+            self.assertIn("event=media_error", rendered_log)
+            self.assertIn("error=NotReadableError", rendered_log)
+            self.assertNotIn("这句话绝不能进入日志", rendered_log)
+
+            status, payload, _ = self.request(
+                "POST", "/api/speech/client-event",
+                {"event": "transcript", "error_name": "secret"},
+                child_cookie,
+            )
+            self.assertEqual(400, status)
+            self.assertEqual("invalid_client_event", payload["error"])
+        finally:
+            self.server_module._SPEECH_TRANSCRIBER = None
 
     def test_identity_preflight_and_invalid_json_do_not_enable_wildcard_cors(self):
         status, _, headers = self.request("OPTIONS", "/api/identity/status")

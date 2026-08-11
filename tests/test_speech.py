@@ -2,7 +2,9 @@ import subprocess
 import unittest
 
 from chengcheng.speech import (
+    GoogleSpeechTranscriber,
     MmxSpeechClient,
+    SpeechNoMatchError,
     SpeechNotConfiguredError,
     SpeechProviderError,
     SpeechValidationError,
@@ -22,6 +24,45 @@ class FakeRunner:
         )
 
 
+
+
+class FakeAudioFile:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+
+class FakeUnknownValueError(Exception):
+    pass
+
+
+class FakeRequestError(Exception):
+    pass
+
+
+class FakeRecognizer:
+    def __init__(self, text="橙橙你好", error=None):
+        self.text = text
+        self.error = error
+        self.recorded = None
+
+    def record(self, source):
+        self.recorded = source
+        return b"normalized-audio"
+
+    def recognize_google(self, audio, language):
+        if self.error:
+            raise self.error
+        assert audio == b"normalized-audio"
+        assert language == "zh-CN"
+        return self.text
+
+
 class SpeechAdapterTests(unittest.TestCase):
     def client(self, runner, which=lambda _command: "/usr/bin/mmx"):
         return MmxSpeechClient(
@@ -31,6 +72,47 @@ class SpeechAdapterTests(unittest.TestCase):
             runner=runner,
             which=which,
         )
+
+
+    def transcriber(self, runner, recognizer):
+        return GoogleSpeechTranscriber(
+            runner=runner,
+            which=lambda _command: "/usr/bin/ffmpeg",
+            recognizer_factory=lambda: recognizer,
+            audio_file_factory=FakeAudioFile,
+            unknown_value_error=FakeUnknownValueError,
+            request_error=FakeRequestError,
+        )
+
+    def test_transcribes_browser_audio_entirely_in_memory(self):
+        runner = FakeRunner(stdout=b"RIFFfake-wav")
+        recognizer = FakeRecognizer(text="今天想画画")
+        text = self.transcriber(runner, recognizer).transcribe(b"webm" * 100)
+
+        self.assertEqual("今天想画画", text)
+        command, kwargs = runner.calls[0]
+        self.assertEqual("/usr/bin/ffmpeg", command[0])
+        self.assertIn("pipe:0", command)
+        self.assertIn("pipe:1", command)
+        self.assertEqual(b"webm" * 100, kwargs["input"])
+        self.assertEqual(30, kwargs["timeout"])
+
+    def test_transcription_maps_no_match_provider_and_bad_audio(self):
+        runner = FakeRunner(stdout=b"RIFFfake-wav")
+        with self.assertRaises(SpeechNoMatchError):
+            self.transcriber(
+                runner, FakeRecognizer(error=FakeUnknownValueError())
+            ).transcribe(b"webm" * 100)
+        with self.assertRaises(SpeechProviderError):
+            self.transcriber(
+                runner, FakeRecognizer(error=FakeRequestError())
+            ).transcribe(b"webm" * 100)
+        with self.assertRaises(SpeechValidationError):
+            self.transcriber(
+                FakeRunner(stdout=b"not-wav"), FakeRecognizer()
+            ).transcribe(b"webm" * 100)
+        with self.assertRaises(SpeechNoMatchError):
+            self.transcriber(runner, FakeRecognizer()).transcribe(b"tiny")
 
     def test_streams_text_to_mmx_without_putting_text_in_argv(self):
         runner = FakeRunner()

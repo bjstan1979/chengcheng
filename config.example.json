@@ -23,7 +23,11 @@
     "command": "mmx",
     "voice": "Chinese (Mandarin)_Cute_Spirit",
     "model": "speech-2.8-hd",
-    "timeout_seconds": 45
+    "timeout_seconds": 45,
+    "transcription_enabled": true,
+    "ffmpeg_command": "ffmpeg",
+    "transcription_language": "zh-CN",
+    "transcription_timeout_seconds": 30
   },
   "quest_log": "chengcheng/quest_generation_log.jsonl"
 }
