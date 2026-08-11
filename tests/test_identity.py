@@ -1326,6 +1326,101 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual("tool", tool_message["role"])
         self.assertIn(job["job_id"], tool_message["content"])
 
+    def test_memory_chat_exposes_playable_song_audio_tool_and_carries_job(self):
+        job = {
+            "job_id": "S" * 24,
+            "kind": "song",
+            "status": "queued",
+            "created_at": "2026-08-11T15:00:00+00:00",
+            "updated_at": "2026-08-11T15:00:00+00:00",
+        }
+
+        class FakeMediaManager:
+            def __init__(self):
+                self.calls = []
+
+            def create_song_job(self, child_id, prompt, lyrics, title):
+                self.calls.append((child_id, prompt, lyrics, title))
+                return dict(job)
+
+        responses = [
+            {
+                "choices": [{"message": {
+                    "content": None,
+                    "tool_calls": [{
+                        "id": "call-song-audio",
+                        "type": "function",
+                        "function": {
+                            "name": "generate_song_audio",
+                            "arguments": json.dumps({
+                                "prompt": "欢快温暖的儿童歌曲，女声，轻快木琴伴奏",
+                                "lyrics": "小星星眨呀眨，陪我一起出发",
+                                "title": "星星出发啦",
+                            }, ensure_ascii=False),
+                        },
+                    }],
+                }}]
+            },
+            {"choices": [{"message": {"content": "好呀，歌曲正在制作！"}}]},
+        ]
+        payloads = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        def fake_post(*_args, **kwargs):
+            payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            return FakeResponse(responses.pop(0))
+
+        manager = FakeMediaManager()
+        original_post = self.server_module.requests.post
+        original_manager = self.server_module._MEDIA_JOB_MANAGER
+        self.server_module.requests.post = fake_post
+        self.server_module._MEDIA_JOB_MANAGER = manager
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "创作一首关于小星星的儿童歌曲"}],
+                self.server_module.get_identity_store(),
+                "child-song-test",
+            )
+        finally:
+            self.server_module.requests.post = original_post
+            self.server_module._MEDIA_JOB_MANAGER = original_manager
+
+        self.assertEqual("好呀，歌曲正在制作！", reply)
+        self.assertEqual([job], reply.media)
+        self.assertEqual(
+            [(
+                "child-song-test",
+                "欢快温暖的儿童歌曲，女声，轻快木琴伴奏",
+                "小星星眨呀眨，陪我一起出发",
+                "星星出发啦",
+            )],
+            manager.calls,
+        )
+        song_tool = next(
+            tool["function"] for tool in payloads[0]["tools"]
+            if tool["function"]["name"] == "generate_song_audio"
+        )
+        self.assertIn("完整原创歌曲音频", song_tool["description"])
+        self.assertIn("而不是只返回文字歌词", song_tool["description"])
+        self.assertIn("自行创作", song_tool["description"])
+        self.assertIn(
+            "将被实际演唱",
+            song_tool["parameters"]["properties"]["lyrics"]["description"],
+        )
+        tool_message = payloads[1]["messages"][-1]
+        self.assertEqual("generate_song_audio", tool_message["name"])
+        self.assertIn(job["job_id"], tool_message["content"])
+
     def test_unauthenticated_chat_keeps_legacy_request_history(self):
         captured_histories = []
         original_llm = self.server_module.llm

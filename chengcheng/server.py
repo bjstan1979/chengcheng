@@ -946,14 +946,27 @@ MMX_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "generate_song",
-            "description": "根据音乐风格和歌词生成一首原创歌曲，完成后展示播放器给孩子。",
+            "name": "generate_song_audio",
+            "description": (
+                "制作一首可以直接播放和收听的完整原创歌曲音频，包含演唱与伴奏，"
+                "而不是只返回文字歌词。橙橙可以自行创作适合孩子的完整歌词并作为lyrics传入；"
+                "完成后前端展示播放器给孩子收听。"
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "prompt": {"type": "string"},
-                    "lyrics": {"type": "string"},
-                    "title": {"type": "string"},
+                    "prompt": {
+                        "type": "string",
+                        "description": "歌曲的音乐风格、情绪、速度、演唱声音和编曲要求。",
+                    },
+                    "lyrics": {
+                        "type": "string",
+                        "description": "将被实际演唱的完整原创歌词，由橙橙根据孩子的请求创作。",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "歌曲标题。",
+                    },
                 },
                 "required": ["prompt", "lyrics"],
                 "additionalProperties": False,
@@ -1115,7 +1128,7 @@ def execute_chat_tool(store, child_id, name, arguments):
                 arguments.get("aspect_ratio", "1:1"),
             )
         }
-    if name == "generate_song":
+    if name in ("generate_song_audio", "generate_song"):
         if not isinstance(arguments, dict):
             raise ValidationError("tool arguments must be an object")
         return {"job": get_media_job_manager().create_song_job(
@@ -1301,7 +1314,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                             break
                         if source not in search_sources:
                             search_sources.append(source)
-                elif tool_name in ("generate_image", "generate_song"):
+                elif tool_name in ("generate_image", "generate_song_audio", "generate_song"):
                     job = result.get("job")
                     if isinstance(job, dict) and job not in media_jobs:
                         media_jobs.append(job)
