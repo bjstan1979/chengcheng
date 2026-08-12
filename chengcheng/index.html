@@ -29,9 +29,9 @@
   .send-btn:focus-visible { outline-color:var(--color-surface); box-shadow:0 0 0 var(--space-2xs) var(--color-focus); }
   body:not(.app-ready) .stage, body:not(.app-ready) .input-area, body:not(.app-ready) .profile-bar, body:not(.app-ready) .app-header { display:none; }
 
-  .identity-shell { position:fixed; inset:0; z-index:var(--z-modal); display:grid; place-items:center; overflow-y:auto; padding:max(var(--space-lg),env(safe-area-inset-top)) max(var(--space-md),env(safe-area-inset-right)) max(var(--space-lg),env(safe-area-inset-bottom)) max(var(--space-md),env(safe-area-inset-left)); background:var(--color-paper-2); }
+  .identity-shell { position:fixed; inset:0; z-index:var(--z-modal); display:flex; flex-direction:column; align-items:center; overflow-y:auto; padding:max(var(--space-lg),env(safe-area-inset-top)) max(var(--space-md),env(safe-area-inset-right)) max(var(--space-lg),env(safe-area-inset-bottom)) max(var(--space-md),env(safe-area-inset-left)); background:var(--color-paper-2); }
   .identity-shell.hidden { display:none; }
-  .identity-card { position:relative; width:min(100%,48rem); padding:clamp(var(--space-lg),4vw,var(--space-xl)); overflow:hidden; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); color:var(--color-ink); box-shadow:0 var(--space-sm) var(--space-xl) var(--color-shadow); }
+  .identity-card { position:relative; flex:0 0 auto; margin-block:auto; width:min(100%,48rem); padding:clamp(var(--space-lg),4vw,var(--space-xl)); overflow:hidden; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); color:var(--color-ink); box-shadow:0 var(--space-sm) var(--space-xl) var(--color-shadow); }
   .identity-card::before { content:""; position:absolute; inset-block-start:0; inset-inline:0; height:var(--space-2xs); background:var(--color-accent); }
   .identity-card.wide { width:min(100%,68rem); }
   .identity-brand { display:flex; align-items:center; gap:var(--space-sm); margin-bottom:var(--space-xl); }
@@ -44,6 +44,7 @@
   .identity-form { display:grid; gap:var(--space-md); }
   .field { display:grid; gap:var(--space-xs); color:var(--color-ink-2); font-weight:700; }
   .field input { width:100%; min-height:3rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); outline:2px solid transparent; background:var(--color-surface); padding:var(--space-sm) var(--space-md); color:var(--color-ink); user-select:text; }
+  .field select { width:100%; min-height:3rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); outline:2px solid transparent; background:var(--color-surface); padding:var(--space-sm) var(--space-md); color:var(--color-ink); font:inherit; }
   .field input::placeholder { color:var(--color-muted); }
   .form-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--space-sm); }
   .action-row { display:flex; flex-wrap:wrap; gap:var(--space-xs); align-items:center; margin-top:var(--space-2xs); }
@@ -410,6 +411,10 @@ let parentChildren = [];
 let editingChildId = null;
 let memoryPanelChildId = null;
 let parentMemoryItems = [];
+let parentMemoryBlocks = [];
+let parentMemoryAgents = [];
+let parentSafetyCases = [];
+let memoryPanelCategory = 'person';
 let avatarUploadRejected = false;
 let avatarPreviewUrl = null;
 let pendingVisionFile = null;
@@ -887,23 +892,46 @@ async function loadParentMemories(childId){
       requestJson(`/api/identity/memory-blocks?child_id=${encodeURIComponent(childId)}`),
       requestJson(`/api/identity/safety-cases?child_id=${encodeURIComponent(childId)}`),
     ]);
-    const blocks=Array.isArray(blocksData.blocks)?blocksData.blocks:[];
-    const agents=Array.isArray(blocksData.agents)?blocksData.agents:[];
+    parentMemoryBlocks=Array.isArray(blocksData.blocks)?blocksData.blocks:[];
+    parentMemoryAgents=Array.isArray(blocksData.agents)?blocksData.agents:[];
+    parentSafetyCases=Array.isArray(casesData.cases)?casesData.cases:[];
+    const blocks=parentMemoryBlocks;
+    const agents=parentMemoryAgents;
+    const cases=parentSafetyCases;
     const currentAgent=agents.find(agent=>agent.is_current)||null;
-    const cases=Array.isArray(casesData.cases)?casesData.cases:[];
     const hasBlockValue=blocks.some(block=>block.value);
     if(!hasBlockValue&&!cases.length){
       panel.innerHTML=`<div class="empty-state">${safeText(child&&child.display_name||'这个孩子')}还没有长期记忆。</div>`;
       return;
     }
-    const blockHtml=blocks.map(block=>`<article class="memory-item">
-      <div class="memory-meta"><span>${safeText(memoryTime(block.updated_at))}</span><span class="memory-status">${block.chars_current}/${block.chars_limit} 字</span><span>${safeText(block.agent_id||'')}</span></div>
-      <strong>${safeText(AGENT_MEMORY_BLOCK_LABELS[block.block_key]||block.block_key)}</strong>
-      <div>${block.value?safeText(block.value).replace(/\n/g,'<br>'):'这一块还没有形成长期记忆。'}</div>
-      <div class="action-row"><button class="ui-btn quiet" type="button" onclick="toggleMemoryItems('${safeText(block.block_key)}','${safeText(block.agent_id||'')}',this)">管理条目</button></div>
-      <div class="memory-items"></div>
-    </article>`).join('');
-    const safetyHtml=cases.map(item=>`<article class="memory-item safety">
+    const agentHtml=currentAgent?`<div class="memory-meta"><span>当前连续性 agent id</span><span class="memory-status">${safeText(currentAgent.agent_id)}</span></div>`:'';
+    const agentListHtml=agents.length?`<div class="memory-meta"><span>已见 agent id</span><span>${safeText(agents.map(agent=>agent.agent_id).join('，'))}</span></div>`:'';
+    const categoryOptions=[...blocks.map(block=>block.block_key),'safety'];
+    if(!categoryOptions.includes(memoryPanelCategory)) memoryPanelCategory=categoryOptions[0]||'safety';
+    const selectHtml=`<label class="field">记忆分类<select id="memoryCategorySelect" onchange="selectMemoryCategory(this.value)">${categoryOptions.map(key=>{
+      const label=key==='safety'?'安全事件':(AGENT_MEMORY_BLOCK_LABELS[key]||key);
+      return `<option value="${safeText(key)}"${key===memoryPanelCategory?' selected':''}>${safeText(label)}</option>`;
+    }).join('')}</select></label>`;
+    panel.innerHTML=`<div class="login-profile">${avatarMarkup(child||{})}<h3>${safeText(child&&child.display_name||'儿童')}的长期记忆</h3></div>
+      ${agentHtml}${agentListHtml}
+      ${selectHtml}
+      <div class="memory-list" id="memoryCategoryView"></div>`;
+    renderMemoryCategory();
+  }catch(error){ panel.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
+function selectMemoryCategory(value){
+  memoryPanelCategory=value;
+  renderMemoryCategory();
+  const select=document.getElementById('memoryCategorySelect');
+  if(select) select.blur();
+}
+
+function renderMemoryCategory(){
+  const view=document.getElementById('memoryCategoryView');
+  if(!view) return;
+  if(memoryPanelCategory==='safety'){
+    const safetyHtml=parentSafetyCases.map(item=>`<article class="memory-item safety">
       <div class="memory-meta"><span>${safeText(memoryTime(item.updated_at))}</span><span class="memory-status">${safeText(SAFETY_SEVERITY_LABELS[item.highest_severity]||item.highest_severity)}</span></div>
       <strong>${safeText(SAFETY_RISK_LABELS[item.primary_risk_category]||'安全事件')}</strong>
       <div>${safeText(item.current_summary)}</div>
@@ -911,14 +939,21 @@ async function loadParentMemories(childId){
       <div class="action-row"><button class="ui-btn quiet" type="button" onclick="loadSafetyEvents('${safeText(item.case_id)}',this)">查看事件时间线</button></div>
       <div class="safety-events"></div>
     </article>`).join('');
-    const agentHtml=currentAgent?`<div class="memory-meta"><span>当前连续性 agent id</span><span class="memory-status">${safeText(currentAgent.agent_id)}</span></div>`:'';
-    const agentListHtml=agents.length?`<div class="memory-meta"><span>已见 agent id</span><span>${safeText(agents.map(agent=>agent.agent_id).join('，'))}</span></div>`:'';
-    panel.innerHTML=`<div class="login-profile">${avatarMarkup(child||{})}<h3>${safeText(child&&child.display_name||'儿童')}的长期记忆</h3></div>
-      ${agentHtml}${agentListHtml}
-      <div class="memory-list">${blockHtml}</div>
-      <h3>安全事件</h3>
-      <div class="memory-list">${safetyHtml||'<div class="empty-state">没有安全事件。</div>'}</div>`;
-  }catch(error){ panel.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+    view.innerHTML=safetyHtml||'<div class="empty-state">没有安全事件。</div>';
+    return;
+  }
+  const block=parentMemoryBlocks.find(item=>item.block_key===memoryPanelCategory);
+  if(!block){
+    view.innerHTML='<div class="empty-state">这一类还没有长期记忆。</div>';
+    return;
+  }
+  view.innerHTML=`<article class="memory-item">
+    <div class="memory-meta"><span>${safeText(memoryTime(block.updated_at))}</span><span class="memory-status">${block.chars_current}/${block.chars_limit} 字</span><span>${safeText(block.agent_id||'')}</span></div>
+    <strong>${safeText(AGENT_MEMORY_BLOCK_LABELS[block.block_key]||block.block_key)}</strong>
+    <div>${block.value?safeText(block.value).replace(/\n/g,'<br>'):'这一块还没有形成长期记忆。'}</div>
+    <div class="action-row"><button class="ui-btn quiet" type="button" onclick="toggleMemoryItems('${safeText(block.block_key)}','${safeText(block.agent_id||'')}',this)">管理条目</button></div>
+    <div class="memory-items"></div>
+  </article>`;
 }
 
 function memoryItemActionsHtml(item){

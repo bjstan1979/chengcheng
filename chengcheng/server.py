@@ -1538,7 +1538,8 @@ def process_memory_jobs(store, *, limit=5):
                 source = str(payload.get("source") or "")
                 if source:
                     events = _reflect_dialogue(
-                        SYSTEM, store, job["child_id"], source
+                        SYSTEM, store, job["child_id"], source,
+                        chat_memory_candidates=payload.get("chat_memory_candidates") or [],
                     )
                     if events:
                         print(
@@ -1633,7 +1634,7 @@ def _memory_event_from_result(tool_name, arguments, result):
     return None
 
 
-def _reflect_dialogue(system, store, child_id, source):
+def _reflect_dialogue(system, store, child_id, source, chat_memory_candidates=None):
     """让橙橙对一轮已完成的对话做静默自我整理，并返回记忆事件。
 
     LLM 调用或解析失败时抛出异常，由调用方决定重试策略。
@@ -1679,6 +1680,38 @@ def _reflect_dialogue(system, store, child_id, source):
     parsed = _extract_json_object(content)
 
     events = []
+    chat_memory_candidates = list(chat_memory_candidates or [])
+
+    def _memory_similarity(left, right):
+        import difflib
+        def normalize(value):
+            value = str(value or "").strip()
+            for prefix in ("我正在陪伴", "我记得", "我们", "我听到", "我听", "我感到", "我看见", "我想", "我决定"):
+                if value.startswith(prefix):
+                    value = value[len(prefix):]
+                    break
+            return "".join(ch for ch in value if not ch.isspace() and ch not in "，。！？、；：（）()【】[]\"'")
+        a, b = normalize(left), normalize(right)
+        if not a or not b:
+            return 0.0
+        if a in b or b in a:
+            return 1.0
+        ratio = difflib.SequenceMatcher(None, a, b).ratio()
+        def bigrams(value):
+            return {value[i:i + 2] for i in range(len(value) - 1)} or {value}
+        aa, bb = bigrams(a), bigrams(b)
+        overlap = len(aa & bb) / max(1, len(aa | bb))
+        return max(ratio, overlap)
+
+    def _duplicates_chat_memory(memory):
+        block_key = str(memory.get("block_key") or "")
+        content = str(memory.get("content") or "")
+        return any(
+            block_key == str(candidate.get("block_key") or "")
+            and _memory_similarity(content, candidate.get("content")) >= 0.55
+            for candidate in chat_memory_candidates
+        )
+
     for memory in parsed.get("memories", [])[:5]:
         content = str(memory.get("content") or "").strip()
         if content and not content.startswith((
@@ -1696,6 +1729,12 @@ def _reflect_dialogue(system, store, child_id, source):
                 "[memory-reflection] 跳过非橙橙视角记忆: "
                 f"{content[:80]}",
                 flush=True,
+            )
+            continue
+        if _duplicates_chat_memory(memory):
+            print(
+                "[memory-reflection] 跳过与本轮 chat 记忆重复的条目: "
+                f"{content[:100]}", flush=True,
             )
             continue
         arguments = {
@@ -1763,29 +1802,39 @@ def _schedule_memory_job_retry(store, delay_seconds=60):
             _memory_retry_timer_active = False
 
 
-def _run_post_turn_memory_reflection(system, store, child_id, trace_messages):
+def _run_post_turn_memory_reflection(system, store, child_id, trace_messages, chat_memory_candidates=None):
     """回复后的静默自我整理：先入队持久化 job，再尝试立即执行。
 
     立即执行失败时 job 留在数据库里，由延迟重试或重启时的
     process_memory_jobs_async 补跑，保证这一轮的整理不丢。
     """
     source = _dialogue_source(trace_messages)
+    chat_memory_candidates = list(chat_memory_candidates or [])
     if not source:
         return []
     try:
         job_id = store.enqueue_memory_job(
-            child_id, "reflection", {"source": source}
+            child_id, "reflection", {
+                "source": source,
+                "chat_memory_candidates": chat_memory_candidates,
+            }
         )
     except Exception as exc:
         print(f"[memory-reflection] job 写入失败，退化为直接整理: {exc}", flush=True)
         try:
-            return _reflect_dialogue(system, store, child_id, source)
+            return _reflect_dialogue(
+                system, store, child_id, source,
+                chat_memory_candidates=chat_memory_candidates,
+            )
         except Exception as exc:
             print(f"[memory-reflection] 整理失败: {exc}", flush=True)
             return []
     store.mark_memory_job_running(job_id)
     try:
-        events = _reflect_dialogue(system, store, child_id, source)
+        events = _reflect_dialogue(
+            system, store, child_id, source,
+            chat_memory_candidates=chat_memory_candidates,
+        )
     except Exception as exc:
         store.fail_memory_job(job_id, str(exc))
         print(f"[memory-reflection] 整理失败，已保留重试: {exc}", flush=True)
@@ -1814,6 +1863,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
     search_sources = []
     media_jobs = []
     memory_events = []
+    chat_memory_candidates = []
     preferred_tool = preferred_chat_tool(history_messages)
     for round_index in range(4):
         tool_choice = "auto"
@@ -1851,6 +1901,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
                     store,
                     child_id,
                     trace_messages + [final_message],
+                    chat_memory_candidates=chat_memory_candidates,
                 )
                 memory_events.extend(reflection_events)
                 return ChatReply(
@@ -1889,6 +1940,12 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
                     if memory_event:
                         memory_event["path"] = "chat"
                         memory_events.append(memory_event)
+                        if tool_name == "memory_insert":
+                            chat_memory_candidates.append({
+                                "memory_id": memory_event.get("memory_id", ""),
+                                "block_key": arguments.get("block_key", ""),
+                                "content": arguments.get("content", ""),
+                            })
             except MmxError:
                 result = {"error": f"{function.get('name', 'mmx')}_unavailable"}
             except MediaJobBusyError:
