@@ -134,6 +134,7 @@ _MMX_VISION_CLIENT = None
 _MMX_MUSIC_CLIENT = None
 _MEDIA_CONFIG = _CONFIG.get('media', {})
 _MEDIA_JOB_MANAGER = None
+_CONSULT_CONFIG = _CONFIG.get('consult', {})
 _media_directory_value = _MEDIA_CONFIG.get(
     'directory', 'chengcheng/generated_media'
 )
@@ -2662,6 +2663,12 @@ class H(BaseHTTPRequestHandler):
         elif self.path == '/quest/catalog':
             self._send(200, json.dumps(
                 {"categories": quest_catalog()}, ensure_ascii=False))
+        elif self.path == '/api/consult':
+            self._send(200, json.dumps({
+                "enabled": bool(_CONSULT_CONFIG.get('enabled', False)),
+                "url": str(_CONSULT_CONFIG.get('url', '') or ''),
+                "intro": str(_CONSULT_CONFIG.get('intro', '') or ''),
+            }, ensure_ascii=False))
         elif self.path in ('/', '/index.html'):
             self._send(
                 200,
@@ -2889,6 +2896,25 @@ class H(BaseHTTPRequestHandler):
                 return self._send_identity_json(200, {
                     'detail': store.get_safety_event_detail_for_parent(parent, event_id),
                 })
+            if request_path == '/api/identity/weekly-letters':
+                parent = self._require_parent()
+                limit_str = (parse_qs(request_url.query).get('limit') or [''])[0]
+                limit = int(limit_str) if limit_str.isdigit() else 10
+                return self._send_identity_json(200, {
+                    'letters': store.list_weekly_letters(parent, limit=limit),
+                })
+            if request_path == '/api/identity/growth-report':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                days_str = (parse_qs(request_url.query).get('days') or [''])[0]
+                days = int(days_str) if days_str.isdigit() else 7
+                return self._send_identity_json(200, {
+                    'report': store.build_growth_report_for_parent(
+                        parent, child_id, days=days
+                    ),
+                })
             return self._send_identity_json(404, {'error': 'not_found'})
         except (
             AlreadyInitializedError,
@@ -2985,6 +3011,17 @@ class H(BaseHTTPRequestHandler):
             if self.path == '/api/identity/logout':
                 store.logout(self._identity_token())
                 return self._send_identity_json(200, {'ok': True}, clear_session=True)
+            if self.path == '/api/identity/weekly-letters':
+                parent = self._require_parent()
+                title = str(body.get('title', '') or '')
+                content = str(body.get('body', '') or '')
+                author = str(body.get('author', '老肖') or '老肖')
+                published_at = body.get('published_at')
+                letter = store.add_weekly_letter(
+                    parent, title=title, body=content, author=author,
+                    published_at=published_at if isinstance(published_at, int) else None,
+                )
+                return self._send_identity_json(201, {'letter': letter})
             return self._send_identity_json(404, {'error': 'not_found'})
         except (
             AlreadyInitializedError,

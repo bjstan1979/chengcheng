@@ -11,6 +11,7 @@
   },
   "identity": {
     "database_path": "chengcheng/chengcheng.db",
+    "safety_key_path": "chengcheng/secrets/safety.key",
     "session_ttl_seconds": 1800,
     "max_failed_attempts": 5,
     "lockout_seconds": 300
@@ -55,5 +56,10 @@
     "max_image_bytes": 12582912,
     "max_audio_bytes": 25165824,
     "max_stored_images": 100
+  },
+  "consult": {
+    "enabled": true,
+    "url": "",
+    "intro": "想跟老肖聊聊孩子这段时间的变化？预约一次 1 对 1 AI 启蒙/成长咨询。"
   }
 }

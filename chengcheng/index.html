@@ -323,6 +323,26 @@
   @media (prefers-reduced-motion:reduce) {
     *,*::before,*::after { animation-duration:150ms !important; animation-iteration-count:1 !important; transition-duration:150ms !important; }
   }
+  /* 家长端：给爸妈的话、成长报告、咨询入口 */
+  .parent-letter-bar { margin-block-end:var(--space-lg); padding:var(--space-lg); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-card); background:var(--color-surface); }
+  .parent-letter { padding:var(--space-sm) 0; }
+  .parent-letter-body { margin-block-start:var(--space-sm); color:var(--color-ink-2); line-height:1.6; font-size:var(--text-md); }
+  .growth-report { display:grid; gap:var(--space-sm); padding:var(--space-sm) 0; }
+  .growth-report h3 { margin-block-start:var(--space-md); margin-block-end:var(--space-2xs); font-size:var(--text-md); }
+  .growth-radar { display:grid; gap:var(--space-xs); }
+  .growth-radar-row { display:grid; grid-template-columns:7rem 1fr 2.5rem; align-items:center; gap:var(--space-xs); }
+  .growth-radar-label { color:var(--color-ink-2); font-size:var(--text-sm); }
+  .growth-radar-bar { height:.6rem; border-radius:999px; background:var(--color-paper-2); overflow:hidden; }
+  .growth-radar-fill { height:100%; border-radius:999px; background:var(--color-accent); transition:width var(--dur-short) var(--ease-out); }
+  .growth-radar-value { text-align:end; color:var(--color-ink); font-weight:700; font-size:var(--text-sm); }
+  .growth-highlights ul { margin:var(--space-xs) 0; padding-inline-start:1.25rem; color:var(--color-ink-2); line-height:1.55; }
+  .growth-highlights li + li { margin-block-start:var(--space-2xs); }
+  .growth-blocks, .growth-safety { display:grid; gap:var(--space-2xs); }
+  .growth-consult-bar { margin-block-start:var(--space-md); padding:var(--space-md); border:var(--rule-hairline) solid var(--color-accent); border-radius:var(--radius-card); background:var(--color-accent-soft); }
+  .growth-consult-bar.muted { border-style:dashed; background:var(--color-paper-2); }
+  .growth-consult-bar h3 { margin-block:0 var(--space-2xs); }
+  .growth-consult-bar .identity-lead { margin-block-end:var(--space-xs); }
+  .growth-consult-bar a.ui-btn { text-decoration:none; display:inline-block; }
 </style>
 </head>
 <body>
@@ -416,6 +436,7 @@ let parentMemoryBlocks = [];
 let parentMemoryAgents = [];
 let parentSafetyCases = [];
 let memoryPanelCategory = 'person';
+let consultConfig = null;
 let avatarUploadRejected = false;
 let avatarPreviewUrl = null;
 let pendingVisionFile = null;
@@ -714,8 +735,9 @@ async function showParentDashboard(){
     resetAvatarPreviewUrl();
     const data=await requestJson('/api/identity/children');
     parentChildren=Array.isArray(data.children)?data.children:[];
-    const rows=parentChildren.length?parentChildren.map(child=>`<div class="child-row">${avatarMarkup(child)}<strong>${safeText(child.display_name)}</strong><div class="child-actions"><button class="ui-btn" onclick="loadParentMemories('${safeText(child.child_id)}')">查看记忆</button><button class="ui-btn" onclick="beginEditChild('${safeText(child.child_id)}')">编辑</button></div></div>`).join(''):`<div class="empty-state">还没有儿童档案，先在下面创建一个。</div>`;
+    const rows=parentChildren.length?parentChildren.map(child=>`<div class="child-row">${avatarMarkup(child)}<strong>${safeText(child.display_name)}</strong><div class="child-actions"><button class="ui-btn" onclick="loadParentMemories('${safeText(child.child_id)}')">查看记忆</button><button class="ui-btn" onclick="loadParentGrowthReport('${safeText(child.child_id)}')">成长报告</button><button class="ui-btn" onclick="beginEditChild('${safeText(child.child_id)}')">编辑</button></div></div>`).join(''):`<div class="empty-state">还没有儿童档案，先在下面创建一个。</div>`;
     showIdentity(`${brandBlock('家长空间')}
+      <section class="dashboard-section parent-letter-bar" id="parentLetterBar"><h2>给爸妈的话</h2><div id="parentLetterContent"><div class="empty-state">正在加载本周给爸妈的话。</div></div></section>
       <div class="dashboard-grid">
         <section class="dashboard-section"><h2>儿童档案</h2><p class="identity-lead">每个孩子都有独立的访问码、对话上下文和长期记忆。</p><div class="child-list">${rows}</div>
           <h3 id="childFormTitle">创建儿童档案</h3>
@@ -732,10 +754,113 @@ async function showParentDashboard(){
           <div class="action-row"><button class="ui-btn quiet" onclick="switchProfile()">退出并切换使用者</button></div>
         </section>
         <section class="dashboard-section"><h2>橙橙的长期记忆</h2><p class="identity-lead">这里展示橙橙眼中的关系、共同经历、内在回声，以及需要父母知道的安全事件；不展示普通最近聊天。</p><div id="memoryPanel"><div class="empty-state">选择一个儿童档案查看。</div></div></section>
-      </div>`,{wide:true});
+      </div>
+      <section class="dashboard-section" id="growthReportPanel"><h2>成长报告</h2><p class="identity-lead">选择一个儿童档案，查看孩子这周的成长速览和能力雷达；底部可以预约老肖的 1 对 1 咨询。</p><div class="empty-state" id="growthReportContent">还没有选择儿童档案。</div></section>`,{wide:true});
+    loadParentLetterBar();
+    loadConsultPreview();
   }catch(error){
     if(error.status===401) return showParentLogin();
     setIdentityError(error);
+  }
+}
+
+async function loadParentLetterBar(){
+  const box=document.getElementById('parentLetterContent');
+  if(!box) return;
+  try{
+    const data=await requestJson('/api/identity/weekly-letters?limit=1');
+    const letters=Array.isArray(data.letters)?data.letters:[];
+    if(!letters.length){
+      box.innerHTML='<div class="empty-state">本周还没有"给爸妈的话"。老肖每周会写一段关于 AI 启蒙与孩子成长的思考，敬请期待。</div>';
+      return;
+    }
+    const letter=letters[0];
+    box.innerHTML=`<article class="parent-letter">
+      <div class="memory-meta"><span>${safeText(letter.author||'老肖')}</span><span>${safeText(memoryTime(letter.published_at))}</span></div>
+      <strong>${safeText(letter.title)}</strong>
+      <div class="parent-letter-body">${safeText(letter.body).replace(/\n/g,'<br>')}</div>
+    </article>`;
+  }catch(error){
+    box.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`;
+  }
+}
+
+async function loadConsultPreview(){
+  try{
+    const consult=await requestJson('/api/consult');
+    consultConfig=consult&&consult.enabled?consult:null;
+  }catch(error){ consultConfig=null; }
+}
+
+async function loadParentGrowthReport(childId){
+  const child=parentChildren.find(item=>item.child_id===childId);
+  memoryPanelChildId=childId;
+  const box=document.getElementById('growthReportContent');
+  if(!box) return;
+  box.innerHTML='<div class="empty-state">正在汇总成长报告。</div>';
+  try{
+    const data=await requestJson(`/api/identity/growth-report?child_id=${encodeURIComponent(childId)}&days=7`);
+    const report=data.report||{};
+    const name=safeText(report.display_name||(child&&child.display_name)||'孩子');
+    const period=Number(report.period_days)||7;
+    const memory=report.memory_activity||{};
+    const radar=report.ability_radar||{};
+    const highlights=Array.isArray(report.highlights)?report.highlights:[];
+    const blockSummaries=Array.isArray(report.block_summaries)?report.block_summaries:[];
+    const safety=report.safety||{};
+
+    const radarLabels={
+      data_judgment:'数据判断',
+      critical_thinking:'批判性思考',
+      creation:'创造力',
+      observation:'观察',
+      self_awareness:'自我认知',
+    };
+    const radarMax=Math.max(1,...Object.values(radar));
+    const radarHtml=Object.keys(radarLabels).map(key=>{
+      const value=Number(radar[key])||0;
+      const pct=Math.round((value/radarMax)*100);
+      return `<div class="growth-radar-row"><span class="growth-radar-label">${safeText(radarLabels[key])}</span><div class="growth-radar-bar"><div class="growth-radar-fill" style="width:${pct}%"></div></div><span class="growth-radar-value">${value}</span></div>`;
+    }).join('');
+
+    const blocksHtml=blockSummaries.map(block=>{
+      const ratio=Math.round((Number(block.fill_ratio)||0)*100);
+      return `<div class="memory-meta"><span>${safeText(block.block_key)}</span><span>${block.chars_current}/${block.chars_limit} 字 · ${ratio}%</span></div>`;
+    }).join('');
+
+    const modeByBlock=memory.by_block||{};
+    const modeByExp=memory.by_experience_mode||{};
+    const modeBlockHtml=Object.keys(modeByBlock).length
+      ?`<div class="memory-meta"><span>记忆分块</span><span>${Object.entries(modeByBlock).map(([k,v])=>safeText(k)+': '+v).join('，')}</span></div>`:'';
+    const modeExpHtml=Object.keys(modeByExp).length
+      ?`<div class="memory-meta"><span>体验模式</span><span>${Object.entries(modeByExp).map(([k,v])=>safeText(k)+': '+v).join('，')}</span></div>`:'';
+
+    const safetyHtml=safety.recent&&safety.recent.length
+      ?safety.recent.map(item=>`<div class="memory-meta"><span>${safeText(SAFETY_RISK_LABELS&&SAFETY_RISK_LABELS[item.risk_category]||item.risk_category)}</span><span>${safeText(SAFETY_SEVERITY_LABELS&&SAFETY_SEVERITY_LABELS[item.severity]||item.severity)}</span></div>`).join('')
+      :'<div class="memory-meta"><span>本周</span><span>没有触发安全信号。</span></div>';
+
+    const high=memory.high_salience_count||0;
+    const total=memory.total_new_or_updated||0;
+    const letterHighlights=highlights.length?highlights.map(text=>`<li>${safeText(text)}</li>`).join(''):'';
+
+    const consultHtml=consultConfig&&consultConfig.url
+      ?`<div class="growth-consult-bar"><h3>1 对 1 咨询</h3><p class="identity-lead">${safeText(consultConfig.intro||'')}</p><div class="action-row"><a class="ui-btn primary" href="${safeText(consultConfig.url)}" target="_blank" rel="noopener noreferrer">预约咨询</a></div></div>`
+      :`<div class="growth-consult-bar muted"><h3>1 对 1 咨询</h3><p class="identity-lead">${safeText(consultConfig&&consultConfig.intro||'此处由老肖发布预约入口。')}</p></div>`;
+
+    box.innerHTML=`<article class="growth-report">
+      <div class="login-profile">${avatarMarkup(child||{})}<h3>${name}的成长速览</h3></div>
+      <div class="memory-meta"><span>过去 ${period} 天</span><span>新记忆 ${total} 条 · 高重要度 ${high} 条</span></div>
+      <div class="growth-highlights">${letterHighlights?'<ul>'+letterHighlights+'</ul>':'<div class="empty-state">这一周还没有足够数据；让孩子和橙橙多玩几次冒险任务。</div>'}</div>
+      <h3>能力雷达</h3>
+      <div class="growth-radar">${radarHtml||'<div class="empty-state">还没有数据。</div>'}</div>
+      <h3>长期记忆概览</h3>
+      <div class="growth-blocks">${blocksHtml||'<div class="empty-state">还没有形成长期记忆。</div>'}${modeBlockHtml}${modeExpHtml}</div>
+      <h3>安全支持</h3>
+      <div class="growth-safety">${safetyHtml}</div>
+      ${consultHtml}
+    </article>`;
+  }catch(error){
+    box.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`;
   }
 }
 

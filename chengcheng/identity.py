@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -260,6 +260,41 @@ class IdentityStore:
             )
             row = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
             version = int(row["version"] or 0)
+            table_names = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if version >= 8 and "agent_memory_current" not in table_names:
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 8")
+                version = 7
+            elif version >= 7 and "hot_context_messages" in table_names:
+                hot_columns = {
+                    row["name"]
+                    for row in conn.execute(
+                        "PRAGMA table_info(hot_context_messages)"
+                    ).fetchall()
+                }
+                if not {"message_json", "turn_id"}.issubset(hot_columns):
+                    conn.execute("DELETE FROM schema_migrations WHERE version >= 7")
+                    version = 6
+            if version >= 5:
+                child_columns = {
+                    row["name"]
+                    for row in conn.execute(
+                        "PRAGMA table_info(child_profiles)"
+                    ).fetchall()
+                }
+                if not {"avatar_image", "avatar_image_mime"}.issubset(child_columns):
+                    conn.execute("DELETE FROM schema_migrations WHERE version >= 5")
+                    version = 4
+            if version >= 3 and "long_term_memories" not in table_names:
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 3")
+                version = 2
+            if version >= 2 and "hot_context_messages" not in table_names:
+                conn.execute("DELETE FROM schema_migrations WHERE version >= 2")
+                version = 1
             if version > SCHEMA_VERSION:
                 raise RuntimeError(
                     f"identity database schema {version} is newer than supported {SCHEMA_VERSION}"
@@ -426,6 +461,15 @@ class IdentityStore:
                 )
                 version = 6
 
+            hot_columns = {
+                row["name"]
+                for row in conn.execute(
+                    "PRAGMA table_info(hot_context_messages)"
+                ).fetchall()
+            }
+            if {"message_json", "turn_id"}.difference(hot_columns):
+                version = min(version, 6)
+
             if version < 7:
                 hot_columns = {
                     row["name"]
@@ -563,6 +607,26 @@ class IdentityStore:
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (12, int(time.time())),
+                )
+            if version < 13:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS weekly_letters (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        author TEXT NOT NULL DEFAULT '老肖',
+                        published_at INTEGER NOT NULL,
+                        created_at INTEGER NOT NULL
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_weekly_letters_published
+                        ON weekly_letters(published_at DESC);
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (13, int(time.time())),
                 )
         self._secure_database_files()
 
@@ -1623,6 +1687,16 @@ class IdentityStore:
 
     @staticmethod
     def _recent_hot_context_turn_ids(conn, child_id: str, message_limit: int) -> list[str]:
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(hot_context_messages)").fetchall()
+        }
+        if "turn_id" not in columns:
+            rows = conn.execute(
+                "SELECT id FROM hot_context_messages WHERE child_id = ? ORDER BY id DESC LIMIT ?",
+                (child_id, message_limit),
+            ).fetchall()
+            return [str(row["id"]) for row in reversed(rows)]
         turns = conn.execute(
             """
             SELECT turn_id, COUNT(*) AS message_count, MAX(id) AS last_id
@@ -1660,6 +1734,16 @@ class IdentityStore:
         message_limit = max(1, min(int(limit), 100))
         child_key = str(child_id or "")
         with self._connect() as conn:
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(hot_context_messages)").fetchall()
+            }
+            if "turn_id" not in columns:
+                rows = conn.execute(
+                    "SELECT role, content FROM hot_context_messages WHERE child_id = ? ORDER BY id DESC LIMIT ?",
+                    (child_key, message_limit),
+                ).fetchall()
+                return [{"role": row["role"], "content": row["content"]} for row in reversed(rows)]
             kept_turn_ids = self._recent_hot_context_turn_ids(
                 conn, child_key, message_limit
             )
@@ -3499,3 +3583,232 @@ class IdentityStore:
         with self._connect() as conn:
             row = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
         return int(row["version"] or 0)
+
+    def add_weekly_letter(
+        self,
+        parent_identity: AuthenticatedIdentity,
+        *,
+        title: str,
+        body: str,
+        author: str = "老肖",
+        published_at: int | None = None,
+    ) -> dict:
+        if parent_identity.role != "parent":
+            raise AuthorizationError("parent authentication is required")
+        clean_title = self._clean_text(title, field="letter title", minimum=1, maximum=120)
+        clean_body = self._clean_text(body, field="letter body", minimum=1, maximum=4000)
+        clean_author = self._clean_text(author, field="letter author", minimum=1, maximum=40)
+        now = int(time.time())
+        published = int(published_at) if published_at else now
+        letter_id = str(uuid.uuid4())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO weekly_letters(id, title, body, author, published_at, created_at)
+                VALUES(?, ?, ?, ?, ?, ?)
+                """,
+                (letter_id, clean_title, clean_body, clean_author, published, now),
+            )
+        return {
+            "id": letter_id,
+            "title": clean_title,
+            "body": clean_body,
+            "author": clean_author,
+            "published_at": published,
+        }
+
+    def list_weekly_letters(
+        self, parent_identity: AuthenticatedIdentity, *, limit: int = 10
+    ) -> list[dict]:
+        if parent_identity.role != "parent":
+            raise AuthorizationError("parent authentication is required")
+        safe_limit = max(1, min(int(limit), 50))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, title, body, author, published_at
+                FROM weekly_letters
+                ORDER BY published_at DESC, created_at DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "title": row["title"],
+                "body": row["body"],
+                "author": row["author"],
+                "published_at": row["published_at"],
+            }
+            for row in rows
+        ]
+
+    def build_growth_report_for_parent(
+        self,
+        parent_identity: AuthenticatedIdentity,
+        child_id: str,
+        *,
+        days: int = 7,
+    ) -> dict:
+        """Aggregate child's growth from existing memory/safety/quest data.
+
+        Never reads hot_context_messages; only uses already-abstracted signals so
+        parents see insight, not raw chat.
+        """
+        if days < 1:
+            days = 7
+        if days > 90:
+            days = 90
+        now = int(time.time())
+        since = now - days * 86400
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+            child_row = conn.execute(
+                "SELECT display_name FROM child_profiles WHERE id = ?",
+                (str(child_id or ""),),
+            ).fetchone()
+            display_name = child_row["display_name"] if child_row else ""
+
+            memory_rows = conn.execute(
+                """
+                SELECT block_key, experience_mode, salience, created_at, updated_at
+                FROM agent_memory_items
+                WHERE child_id = ? AND status = 'active'
+                  AND (created_at >= ? OR updated_at >= ?)
+                ORDER BY updated_at DESC, created_at DESC
+                LIMIT 200
+                """,
+                (str(child_id or ""), since, since),
+            ).fetchall()
+
+            block_counts = {"person": 0, "shared_story": 0, "inner_echo": 0}
+            mode_counts = {mode: 0 for mode in AGENT_MEMORY_EXPERIENCE_MODES}
+            high_salience_count = 0
+            for row in memory_rows:
+                bk = row["block_key"]
+                if bk in block_counts:
+                    block_counts[bk] += 1
+                em = row["experience_mode"]
+                if em in mode_counts:
+                    mode_counts[em] += 1
+                if int(row["salience"] or 0) >= 4:
+                    high_salience_count += 1
+
+            blocks = self.get_agent_memory_blocks(child_id)
+            block_summaries = []
+            for b in blocks:
+                limit = int(b.get("chars_limit") or 0)
+                current = int(b.get("chars_current") or len(b.get("value") or ""))
+                ratio = (current / limit) if limit > 0 else 0.0
+                block_summaries.append(
+                    {
+                        "block_key": b["block_key"],
+                        "description": b.get("description", ""),
+                        "chars_current": current,
+                        "chars_limit": limit,
+                        "fill_ratio": round(ratio, 3),
+                    }
+                )
+
+            safety_rows = conn.execute(
+                """
+                SELECT id, status, primary_risk_category, highest_severity,
+                       current_summary, support_strategy, opened_at, updated_at, resolved_at
+                FROM safety_cases
+                WHERE child_id = ?
+                ORDER BY updated_at DESC, opened_at DESC
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+            safety_recent = []
+            for row in safety_rows:
+                if (int(row["updated_at"] or 0) >= since
+                        or (row["resolved_at"] and int(row["resolved_at"]) >= since)):
+                    safety_recent.append(
+                        {
+                            "case_id": row["id"],
+                            "status": row["status"],
+                            "risk_category": row["primary_risk_category"],
+                            "severity": row["highest_severity"],
+                            "summary": row["current_summary"],
+                            "support_strategy": row["support_strategy"],
+                            "updated_at": row["updated_at"],
+                        }
+                    )
+
+            total_safety = len(safety_rows)
+            open_safety = sum(
+                1 for row in safety_rows if row["status"] in ("open", "monitoring")
+            )
+
+            experience_mode_map = {
+                "shared": "共同经历",
+                "heard": "倾听到的",
+                "created": "一起创造",
+                "repaired": "修复过",
+                "observed": "观察到",
+                "self_pattern": "橙橙自己的",
+            }
+            modes_human = {
+                experience_mode_map.get(mode, mode): count
+                for mode, count in mode_counts.items()
+                if count > 0
+            }
+            block_human_map = {
+                "person": "对 TA 的认识",
+                "shared_story": "共同经历",
+                "inner_echo": "心里留下的",
+            }
+
+            highlights = []
+            if memory_rows:
+                highlights.append(
+                    f"{display_name}为橙橙认识了 {len(memory_rows)} 件事，"
+                    f"其中 {high_salience_count} 件让橙橙记得特别深。"
+                )
+            if modes_human:
+                top_mode = max(modes_human.items(), key=lambda kv: kv[1])
+                highlights.append(f"这周最常见的是「{top_mode[0]}」{top_mode[1]} 次。")
+            if safety_recent:
+                highlights.append(
+                    f"这周有 {len(safety_recent)} 条安全信号已记录，"
+                    f"橙橙已按既定策略支持。"
+                )
+            else:
+                highlights.append("这周没有触发安全信号。")
+
+            ability_radar = {
+                "data_judgment": block_counts.get("shared_story", 0),
+                "critical_thinking": mode_counts.get("heard", 0)
+                + mode_counts.get("repaired", 0),
+                "creation": mode_counts.get("created", 0),
+                "observation": mode_counts.get("observed", 0),
+                "self_awareness": block_counts.get("inner_echo", 0),
+            }
+
+        return {
+            "child_id": str(child_id or ""),
+            "display_name": display_name,
+            "period_days": days,
+            "since": since,
+            "until": now,
+            "memory_activity": {
+                "total_new_or_updated": len(memory_rows),
+                "high_salience_count": high_salience_count,
+                "by_block": {
+                    block_human_map.get(bk, bk): v
+                    for bk, v in block_counts.items()
+                    if v > 0
+                },
+                "by_experience_mode": modes_human,
+            },
+            "block_summaries": block_summaries,
+            "ability_radar": ability_radar,
+            "highlights": highlights,
+            "safety": {
+                "total_cases": total_safety,
+                "open_cases": open_safety,
+                "recent": safety_recent,
+            },
+        }
