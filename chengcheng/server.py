@@ -3575,7 +3575,9 @@ class H(BaseHTTPRequestHandler):
                 journey["completed"] = True
                 report = build_journey_report(journey, session["theme"])
             elif len(active_journeys) == 0 and not completed_journeys:
-                raise ValueError("no card activity to report")
+                if card_journeys:
+                    raise ValueError("no card activity to report")
+                report = build_block_quest_report(session)
             else:
                 report = build_block_quest_report(session)
         except ValueError as exc:
