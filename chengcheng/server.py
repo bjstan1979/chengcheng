@@ -2220,7 +2220,7 @@ def build_journey_report(journey, theme):
 def quest_opening(q):
     return llm(SYSTEM + "\n\n（你即将和孩子开始这个冒险任务，任务目标：）" + q["goal"] +
                "\n\n请用兴奋、邀请的伙伴语气，向孩子介绍这个任务（小区暴雨积水，你们要当积水侦探预测哪里容易积水）。简短、有画面感、2-3句。",
-               [], max_tokens=180)
+               [], max_tokens=180, user_message="请向孩子介绍这个任务。")
 
 
 # ============ 积木DSL：校验与归一化 ============
@@ -3333,7 +3333,7 @@ class H(BaseHTTPRequestHandler):
             footprints = SESSIONS[sid].get('footprints', [])
             SESSIONS[sid] = {}  # 任务结束
             # 最后给一个收尾+点亮星
-            final = llm(SYSTEM + f"\n\n（任务完成了！）请温柔地肯定孩子这次冒险的表现，点出他学会了'{q['goal']}'，并告诉他点亮了一颗'💡数据思维'超能力星。简短、有成就感。", [], max_tokens=180)
+            final = llm(SYSTEM + f"\n\n（任务完成了！）请温柔地肯定孩子这次冒险的表现，点出他学会了'{q['goal']}'，并告诉他点亮了一颗'💡数据思维'超能力星。简短、有成就感。", [], max_tokens=180, user_message="请给孩子一个简短的收尾鼓励。")
             # 结构化冒险报告数据
             report = {
                 "title": q.get("report_title", q["title"]),
@@ -3638,7 +3638,7 @@ class H(BaseHTTPRequestHandler):
                         f"\n\n你上一次生成的JSON没有通过格式校验，原因是：{validation_error}。"
                         "请重新生成完整JSON，并严格满足积木类型、字段要求和组合规则。"
                     )
-                raw = llm(SYSTEM + "\n\n你是一个只输出JSON的API，不输出任何其他文字。" + ctx + correction, [], max_tokens=4000)
+                raw = llm(SYSTEM + "\n\n你是一个只输出JSON的API，不输出任何其他文字。" + ctx + correction, [], max_tokens=4000, user_message="请开始设计这个冒险。")
                 import re as _re
                 m = _re.search(r'\{.*\}', raw, _re.DOTALL)
                 if not m:
@@ -3918,6 +3918,7 @@ def _structured_llm_reply(prompt, *, fallback_reply, allowed, default_label):
               '{"reply":"给孩子的2-3句回应","assessment":"判断标签"}。',
             [],
             max_tokens=260,
+            user_message="请返回JSON。",
         )
         start, end = raw.find("{"), raw.rfind("}")
         parsed = json.loads(raw[start:end + 1]) if start >= 0 and end > start else {}

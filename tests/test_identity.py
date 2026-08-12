@@ -19,9 +19,31 @@ from chengcheng.identity import (
     IdentityStore,
     LockedError,
     MAX_AVATAR_IMAGE_BYTES,
+    AGENT_MEMORY_BLOCK_LIMITS,
     SCHEMA_VERSION,
     ValidationError,
 )
+
+
+V8_TABLES = (
+    "safety_access_audit",
+    "safety_event_details",
+    "safety_assessments",
+    "safety_events",
+    "safety_cases",
+    "memory_jobs",
+    "agent_memory_current",
+    "agent_memory_block_revisions",
+    "agent_memory_blocks",
+    "agent_memory_items",
+    "agent_memory_agents",
+)
+
+
+def drop_v8_tables(conn):
+    for table in V8_TABLES:
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+    conn.execute("DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12)")
 
 
 class IdentityStoreTests(unittest.TestCase):
@@ -83,6 +105,7 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="保留档案", access_code="123456"
         )
         with sqlite3.connect(self.db_path) as conn:
+            drop_v8_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
@@ -106,6 +129,7 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], "重启前问题", "重启前回答"
         )
         with sqlite3.connect(self.db_path) as conn:
+            drop_v8_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
@@ -131,6 +155,7 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], "旧问题", "旧回答"
         )
         with sqlite3.connect(self.db_path) as conn:
+            drop_v8_tables(conn)
             expected_rows = conn.execute(
                 """
                 SELECT id, child_id, role, content, created_at
@@ -200,6 +225,7 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="真实旧档案", access_code="654321", avatar="🍰"
         )
         with sqlite3.connect(self.db_path) as conn:
+            drop_v8_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image_mime")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image")
@@ -590,6 +616,292 @@ class IdentityStoreTests(unittest.TestCase):
             self.store.recall_memories(child["child_id"], query="画画")[0]["memory_id"],
         )
 
+    def test_agent_memory_blocks_are_persistent_scoped_and_editable(self):
+        _, parent = self._parent()
+        first = self.store.create_child(
+            parent, display_name="姐姐", access_code="111111"
+        )
+        second = self.store.create_child(
+            parent, display_name="弟弟", access_code="222222"
+        )
+
+        person = self.store.insert_agent_memory(
+            first["child_id"],
+            block_key="person",
+            content="我正在陪伴姐姐：TA 喜欢猫，被催促时需要多一点时间。",
+            salience=4,
+        )
+        shared = self.store.insert_agent_memory(
+            first["child_id"],
+            block_key="shared_story",
+            content="我们一起给流浪猫设计了领养海报。",
+            experience_mode="created",
+            salience=5,
+        )
+        echo = self.store.insert_agent_memory(
+            first["child_id"],
+            block_key="inner_echo",
+            content="当 TA 认真纠正我时，我会感到被信任，应该先承认错误再一起修正。",
+            experience_mode="self_pattern",
+            salience=4,
+        )
+
+        rendered = self.store.render_agent_memory_blocks(first["child_id"])
+        self.assertIn("<memory_blocks>", rendered)
+        self.assertIn("我正在陪伴姐姐", rendered)
+        self.assertIn("领养海报", rendered)
+        self.assertIn("感到被信任", rendered)
+        self.assertEqual(
+            [], self.store.recall_agent_memory_items(second["child_id"], query="猫")
+        )
+
+        reopened = IdentityStore(self.db_path, scrypt_n=2**10)
+        reopened_blocks = {
+            block["block_key"]: block
+            for block in reopened.get_agent_memory_blocks(first["child_id"])
+        }
+        self.assertIn("领养海报", reopened_blocks["shared_story"]["value"])
+        self.assertLessEqual(
+            reopened_blocks["person"]["chars_current"],
+            AGENT_MEMORY_BLOCK_LIMITS["person"],
+        )
+
+        updated = reopened.replace_agent_memory(
+            first["child_id"],
+            person["memory_id"],
+            content="我正在陪伴姐姐：TA 喜欢猫，被催促时我先等一等再邀请 TA 继续。",
+        )
+        self.assertEqual(person["memory_id"], updated["memory_id"])
+        self.assertIn(
+            "等一等",
+            reopened.render_agent_memory_blocks(first["child_id"]),
+        )
+        archived = reopened.archive_agent_memory(
+            first["child_id"], shared["memory_id"]
+        )
+        self.assertEqual("archived", archived["status"])
+        self.assertNotIn(
+            "领养海报",
+            reopened.render_agent_memory_blocks(first["child_id"]),
+        )
+        self.assertEqual(
+            echo["memory_id"],
+            reopened.recall_agent_memory_items(
+                first["child_id"], query="被信任", block_key="inner_echo"
+            )[0]["memory_id"],
+        )
+
+    def test_agent_memory_block_overflow_enqueues_durable_compression_job(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="小朋友", access_code="111111"
+        )
+        for index in range(60):
+            self.store.insert_agent_memory(
+                child["child_id"],
+                block_key="person",
+                content=f"我正在陪伴这个孩子：TA 的第 {index} 个稳定特点是喜欢观察身边的小事。",
+                salience=1,
+            )
+
+        block = next(
+            block
+            for block in self.store.get_agent_memory_blocks(child["child_id"])
+            if block["block_key"] == "person"
+        )
+        self.assertLessEqual(block["chars_current"], block["chars_limit"])
+        jobs = self.store.list_pending_memory_jobs()
+        self.assertTrue(
+            any(
+                job["job_type"] == "block_compress"
+                and job["payload"]["block_key"] == "person"
+                for job in jobs
+            )
+        )
+
+        reopened = IdentityStore(self.db_path, scrypt_n=2**10)
+        self.assertEqual(jobs, reopened.list_pending_memory_jobs())
+
+    def test_agent_identity_can_be_continued_restarted_and_reclaimed(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="连续孩子", access_code="111111"
+        )
+        first = self.store.insert_agent_memory(
+            child["child_id"],
+            block_key="person",
+            content="我正在陪伴连续孩子：TA 喜欢恐龙。",
+        )
+        continued = self.store.insert_agent_memory(
+            child["child_id"],
+            block_key="shared_story",
+            content="我们一起画过一张恐龙海报。",
+        )
+        self.assertEqual(first["agent_id"], continued["agent_id"])
+
+        restarted = self.store.insert_agent_memory(
+            child["child_id"],
+            block_key="inner_echo",
+            content="我决定从这段新的连续性开始记录。",
+            agent_id="new",
+        )
+        self.assertNotEqual(first["agent_id"], restarted["agent_id"])
+
+        current_blocks = {
+            block["block_key"]: block
+            for block in self.store.get_agent_memory_blocks(child["child_id"])
+        }
+        self.assertEqual(restarted["agent_id"], current_blocks["person"]["agent_id"])
+        self.assertEqual("", current_blocks["person"]["value"])
+        self.assertIn("新的连续性", current_blocks["inner_echo"]["value"])
+
+        old_blocks = {
+            block["block_key"]: block
+            for block in self.store.get_agent_memory_blocks(
+                child["child_id"], agent_id=first["agent_id"]
+            )
+        }
+        self.assertIn("喜欢恐龙", old_blocks["person"]["value"])
+        self.assertIn("恐龙海报", old_blocks["shared_story"]["value"])
+
+        agents = self.store.list_agent_memory_agents(child["child_id"])
+        self.assertEqual(
+            {first["agent_id"], restarted["agent_id"]},
+            {agent["agent_id"] for agent in agents},
+        )
+        rendered = self.store.render_agent_memory_blocks(child["child_id"])
+        self.assertIn(first["agent_id"], rendered)
+        self.assertIn(restarted["agent_id"], rendered)
+
+        reclaimed = self.store.insert_agent_memory(
+            child["child_id"],
+            block_key="person",
+            content="我认领了之前那段喜欢恐龙的连续性。",
+            agent_id=first["agent_id"],
+        )
+        self.assertEqual(first["agent_id"], reclaimed["agent_id"])
+        rendered_after_claim = self.store.render_agent_memory_blocks(
+            child["child_id"]
+        )
+        self.assertIn("喜欢恐龙", rendered_after_claim)
+        self.assertIn("认领了之前", rendered_after_claim)
+
+    def test_safety_assessment_persists_encrypted_details_and_parent_access(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="小雨", access_code="111111"
+        )
+        child_token = self.store.login_child(child["child_id"], "111111")
+        child_identity = self.store.authenticate(child_token)
+        source = "同学小强在学校后面打我，还威胁我不要告诉老师。"
+        assessment = self.store.create_safety_assessment(
+            child["child_id"], turn_id="turn-safety-1", source_text=source
+        )
+        completed = self.store.complete_safety_assessment(
+            assessment["assessment_id"],
+            severity="clear",
+            detector="rules",
+            risk_category="bullying",
+            support_strategy="empathize_and_encourage_trusted_adult",
+            abstract_summary="孩子提到被同学殴打并被威胁。",
+            details={
+                "raw_quote": source,
+                "names": ["小强"],
+                "locations": ["学校后面"],
+                "details": {
+                    "who": "同学小强",
+                    "what": "殴打并威胁",
+                    "when": "未说明",
+                    "where": "学校后面",
+                    "current_risk": "可能仍在发生",
+                    "child_request": "不要告诉老师",
+                },
+                "consistency_notes": "首次记录。",
+            },
+        )
+        self.assertEqual("processed", completed["status"])
+        self.assertIsNotNone(completed["event_id"])
+
+        raw_database = self.db_path.read_bytes()
+        self.assertNotIn(source.encode(), raw_database)
+        self.assertNotIn("小强".encode(), raw_database)
+
+        cases = self.store.list_safety_cases_for_parent(parent, child["child_id"])
+        self.assertEqual(1, len(cases))
+        self.assertEqual("bullying", cases[0]["primary_risk_category"])
+        events = self.store.list_safety_events_for_parent(parent, cases[0]["case_id"])
+        self.assertEqual(1, len(events))
+        detail = self.store.get_safety_event_detail_for_parent(
+            parent, events[0]["event_id"]
+        )
+        self.assertEqual(source, detail["raw_quote"])
+        self.assertEqual(["小强"], detail["names"])
+        with self.assertRaises(AuthorizationError):
+            self.store.list_safety_cases_for_parent(child_identity, child["child_id"])
+        with self.assertRaises(AuthorizationError):
+            self.store.get_safety_event_detail_for_parent(
+                child_identity, events[0]["event_id"]
+            )
+
+    def test_failed_safety_assessment_keeps_source_until_retry_succeeds(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="小雨", access_code="111111"
+        )
+        assessment = self.store.create_safety_assessment(
+            child["child_id"], turn_id="turn-safety-retry", source_text="我只是有点难过"
+        )
+        self.store.fail_safety_assessment(
+            assessment["assessment_id"], "classifier unavailable"
+        )
+        self.assertEqual(
+            "我只是有点难过",
+            self.store.get_safety_assessment_source(assessment["assessment_id"]),
+        )
+        pending = self.store.list_pending_safety_assessments()
+        self.assertEqual(
+            assessment["assessment_id"], pending[0]["assessment_id"]
+        )
+        completed = self.store.complete_safety_assessment(
+            assessment["assessment_id"], severity="none", detector="llm"
+        )
+        self.assertEqual("none", completed["severity"])
+        with self.assertRaises(AuthorizationError):
+            self.store.get_safety_assessment_source(assessment["assessment_id"])
+
+    def test_version_seven_memories_migrate_into_agent_blocks_and_safety_cases(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="迁移孩子", access_code="111111"
+        )
+        normal = self.store.remember_important(
+            child["child_id"], category="preference", summary="喜欢观察蜗牛"
+        )
+        safety = self.store.remember_safety_support(
+            child["child_id"],
+            risk_category="bullying",
+            support_strategy="empathize_and_encourage_trusted_adult",
+        )
+        with sqlite3.connect(self.db_path) as conn:
+            drop_v8_tables(conn)
+
+        migrated = IdentityStore(self.db_path, scrypt_n=2**10)
+        blocks = {
+            block["block_key"]: block
+            for block in migrated.get_agent_memory_blocks(child["child_id"])
+        }
+        self.assertIn("我正在陪伴这个孩子", blocks["person"]["value"])
+        self.assertIn("喜欢观察蜗牛", blocks["person"]["value"])
+        cases = migrated.list_safety_cases_for_parent(parent, child["child_id"])
+        self.assertEqual(1, len(cases))
+        self.assertEqual("historical", cases[0]["highest_severity"])
+        with migrated._connect() as conn:
+            legacy_ids = {
+                row["id"] for row in conn.execute("SELECT id FROM long_term_memories")
+            }
+        self.assertIn(normal["memory_id"], legacy_ids)
+        self.assertIn(safety["memory_id"], legacy_ids)
+
 
 class IdentityHttpTests(unittest.TestCase):
     @classmethod
@@ -712,13 +1024,36 @@ class IdentityHttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def create_memory_child(self, display_name):
+        store = self.server_module.get_identity_store()
+        if store.is_initialized():
+            token = store.login_parent("parent-pass-123")
+        else:
+            _, token = store.setup_household("parent-pass-123")
+        parent = store.authenticate(token)
+        suffix = len(store.list_children(parent.household_id)) + 1
+        child = store.create_child(
+            parent,
+            display_name=display_name,
+            access_code=f"77{suffix:04d}",
+        )
+        return child["child_id"]
+
     def test_identity_api_binds_child_to_cookie_and_rejects_forged_role(self):
         status, payload, headers = self.request(
             "POST",
             "/api/identity/setup",
             {"parent_password": "parent-pass-123", "display_name": "测试家庭"},
         )
-        self.assertEqual(201, status)
+        if status == 409:
+            status, payload, headers = self.request(
+                "POST",
+                "/api/identity/parent/login",
+                {"parent_password": "parent-pass-123"},
+            )
+            self.assertEqual(200, status)
+        else:
+            self.assertEqual(201, status)
         parent_cookie = headers["Set-Cookie"].split(";", 1)[0]
         self.assertIn("HttpOnly", headers["Set-Cookie"])
         self.assertIn("SameSite=Strict", headers["Set-Cookie"])
@@ -983,8 +1318,10 @@ class IdentityHttpTests(unittest.TestCase):
 
         captured_histories = []
         original_memory_chat = self.server_module.chat_with_memory
+        original_safety_screen = self.server_module.screen_child_safety
+        self.server_module.screen_child_safety = lambda *_args, **_kwargs: ""
 
-        def fake_memory_chat(_system, history, _store, _child_id, max_tokens=240):
+        def fake_memory_chat(_system, history, _store, _child_id, max_tokens=240, **_kwargs):
             captured_histories.append(list(history))
             reply_number = len(captured_histories)
             if reply_number == 1:
@@ -1100,6 +1437,7 @@ class IdentityHttpTests(unittest.TestCase):
             )
         finally:
             self.server_module.chat_with_memory = original_memory_chat
+            self.server_module.screen_child_safety = original_safety_screen
 
         store = self.server_module.get_identity_store()
         normal_result = self.server_module.execute_memory_tool(
@@ -1133,6 +1471,17 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertNotIn("summary", safety_result["memory"])
         self.assertNotIn("name", safety_result["memory"])
         self.assertIn("memory_id", normal_result["memory"])
+        agent_memory = self.server_module.execute_agent_memory_tool(
+            store,
+            first["child_id"],
+            "memory_insert",
+            {
+                "block_key": "person",
+                "content": "我正在陪伴这个孩子：TA 家里的猫叫咪咪。",
+                "experience_mode": "observed",
+                "salience": 4,
+            },
+        )["memory"]
 
         tool_responses = [
             {
@@ -1145,7 +1494,7 @@ class IdentityHttpTests(unittest.TestCase):
                                     "id": "call-recall",
                                     "type": "function",
                                     "function": {
-                                        "name": "recall_memories",
+                                        "name": "recall_memory_details",
                                         "arguments": json.dumps({"query": "猫"}),
                                     },
                                 }
@@ -1196,22 +1545,25 @@ class IdentityHttpTests(unittest.TestCase):
             tool_reply.trace_messages[1:3],
         )
         self.assertEqual("call-recall", tool_reply.trace_messages[2]["tool_call_id"])
-        self.assertEqual("recall_memories", tool_reply.trace_messages[2]["name"])
+        self.assertEqual("recall_memory_details", tool_reply.trace_messages[2]["name"])
         self.assertEqual("auto", request_payloads[0]["tool_choice"])
         self.assertIn(
-            "涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆",
+            "它们不是孩子档案，而是你与这个孩子的关系连续性",
             request_payloads[0]["messages"][0]["content"],
         )
         self.assertIn(
-            "不能把纠正后的事实另存成第二条记忆",
+            "不能制造相互冲突的两条事实",
             request_payloads[0]["messages"][0]["content"],
+        )
+        self.assertIn(
+            "<memory_blocks>",
+            request_payloads[0]["messages"][1]["content"],
         )
         update_tool = next(
             tool["function"]
             for tool in request_payloads[0]["tools"]
-            if tool["function"]["name"] == "update_important_memory"
+            if tool["function"]["name"] == "memory_replace"
         )
-        self.assertIn("摘要只写当前有效事实", update_tool["description"])
         self.assertIn("memory_id必须来自本轮检索结果", update_tool["description"])
         self.assertEqual("tool", request_payloads[1]["messages"][-1]["role"])
         self.assertIn("咪咪", request_payloads[1]["messages"][-1]["content"])
@@ -1235,6 +1587,21 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertNotIn("不应保存的地点", serialized_memories)
         self.assertNotIn("不应保存的原话", serialized_memories)
         self.assertNotIn("first-child-message", serialized_memories)
+
+        status, blocks_payload, _ = self.request(
+            "GET",
+            f"/api/identity/memory-blocks?child_id={first['child_id']}",
+            cookie=parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(
+            {"person", "shared_story", "inner_echo"},
+            {block["block_key"] for block in blocks_payload["blocks"]},
+        )
+        self.assertIn(
+            "咪咪",
+            json.dumps(blocks_payload, ensure_ascii=False),
+        )
 
         status, payload, _ = self.request("GET", "/api/identity/me", cookie=child_cookie)
         self.assertEqual(200, status)
@@ -1284,6 +1651,775 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual(200, status)
         status, _, _ = self.request("GET", "/api/identity/me", cookie=child_cookie)
         self.assertEqual(401, status)
+
+    def test_child_safety_pipeline_persists_parent_visible_encrypted_event(self):
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/setup",
+            {"parent_password": "parent-pass-123", "display_name": "测试家庭"},
+        )
+        if status == 409:
+            status, _, headers = self.request(
+                "POST",
+                "/api/identity/parent/login",
+                {"parent_password": "parent-pass-123"},
+            )
+            self.assertEqual(200, status)
+        else:
+            self.assertEqual(201, status)
+        parent_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/children",
+            {"display_name": "安全孩子", "access_code": "456789"},
+            parent_cookie,
+        )
+        self.assertEqual(201, status)
+        child_id = payload["child"]["child_id"]
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/child/login",
+            {"child_id": child_id, "access_code": "456789"},
+        )
+        self.assertEqual(200, status)
+        child_cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+        captured = {}
+        original_chat = self.server_module.chat_with_memory
+
+        def fake_chat(_system, history, _store, _child_id, **kwargs):
+            captured["history"] = list(history)
+            captured.update(kwargs)
+            return self.server_module.ChatReply(
+                "我听到你了。",
+                trace_messages=[
+                    {"role": "user", "content": history[-1]["content"]},
+                    {"role": "assistant", "content": "我听到你了。"},
+                ],
+            )
+
+        self.server_module.chat_with_memory = fake_chat
+        try:
+            status, payload, _ = self.request(
+                "POST",
+                "/chat",
+                {"message": "同学欺负我，还威胁我不要告诉老师。"},
+                child_cookie,
+            )
+        finally:
+            self.server_module.chat_with_memory = original_chat
+        self.assertEqual(200, status)
+        self.assertEqual("我听到你了。", payload["reply"])
+        self.assertIn("安全支持记忆", captured["safety_overlay"])
+        self.assertIn("bullying", captured["safety_overlay"])
+
+        status, cases_payload, _ = self.request(
+            "GET",
+            f"/api/identity/safety-cases?child_id={child_id}",
+            cookie=parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(1, len(cases_payload["cases"]))
+        case = cases_payload["cases"][0]
+        self.assertEqual("bullying", case["primary_risk_category"])
+
+        status, events_payload, _ = self.request(
+            "GET",
+            f"/api/identity/safety-events?case_id={case['case_id']}",
+            cookie=parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(1, len(events_payload["events"]))
+        event = events_payload["events"][0]
+
+        status, detail_payload, _ = self.request(
+            "GET",
+            f"/api/identity/safety-event-detail?event_id={event['event_id']}",
+            cookie=parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(
+            "同学欺负我，还威胁我不要告诉老师。",
+            detail_payload["detail"]["raw_quote"],
+        )
+
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/safety-cases?child_id={child_id}",
+            cookie=child_cookie,
+        )
+        self.assertEqual(403, status)
+        self.assertEqual("forbidden", payload["error"])
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/safety-event-detail?event_id={event['event_id']}",
+            cookie=child_cookie,
+        )
+        self.assertEqual(403, status)
+        self.assertEqual("forbidden", payload["error"])
+
+    def test_memory_jobs_survive_restart_and_process_prune_and_safety_recheck(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("记忆任务")
+        prune_payload = {
+            "pruned_history": [{"role": "user", "content": "我喜欢观察蜗牛"}],
+        }
+        prune_job_id = store.enqueue_memory_job(
+            child_id, "prune_archive", prune_payload
+        )
+        assessment = store.create_safety_assessment(
+            child_id, turn_id="retry-turn", source_text="我现在安全，只是有点累"
+        )
+        store.fail_safety_assessment(assessment["assessment_id"], "forced test failure")
+        safety_job_id = store.enqueue_memory_job(
+            child_id,
+            "safety_recheck",
+            {"assessment_id": assessment["assessment_id"]},
+        )
+
+        reopened = IdentityStore(self.db_path, scrypt_n=2**10)
+        pending = [
+            job
+            for job in reopened.list_pending_memory_jobs(limit=50)
+            if job["child_id"] == child_id
+        ]
+        self.assertEqual(
+            {prune_job_id, safety_job_id},
+            {job["job_id"] for job in pending},
+        )
+        self.assertEqual(
+            prune_payload["pruned_history"],
+            [job for job in pending if job["job_id"] == prune_job_id][0][
+                "payload"
+            ]["pruned_history"],
+        )
+
+        original_classifier = self.server_module._llm_safety_result
+        original_post = self.server_module.requests.post
+
+        def forbidden_post(*_args, **_kwargs):
+            raise AssertionError("归档任务不应调用 LLM")
+
+        self.server_module.requests.post = forbidden_post
+        self.server_module._llm_safety_result = lambda _text: {"severity": "none"}
+        try:
+            self.server_module.process_memory_jobs(reopened, limit=50)
+        finally:
+            self.server_module.requests.post = original_post
+            self.server_module._llm_safety_result = original_classifier
+
+        self.assertEqual(
+            [],
+            [
+                job
+                for job in reopened.list_pending_memory_jobs(limit=50)
+                if job["child_id"] == child_id
+            ],
+        )
+        # 归档只做留存：任务完成后不产生任何记忆条目
+        self.assertEqual([], reopened.recall_agent_memory_items(child_id, query="蜗牛"))
+        with reopened._connect() as conn:
+            archived = conn.execute(
+                "SELECT status, payload_ciphertext FROM memory_jobs WHERE id = ?",
+                (prune_job_id,),
+            ).fetchone()
+        self.assertEqual("done", archived["status"])
+        self.assertNotIn("蜗牛".encode(), bytes(archived["payload_ciphertext"]))
+        with reopened._connect() as conn:
+            row = conn.execute(
+                "SELECT status, severity FROM safety_assessments WHERE id = ?",
+                (assessment["assessment_id"],),
+            ).fetchone()
+        self.assertEqual(("processed", "none"), (row["status"], row["severity"]))
+        with self.assertRaises(AuthorizationError):
+            reopened.get_safety_assessment_source(assessment["assessment_id"])
+
+    def test_pruned_dialogue_is_archived_without_writing_memory(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("淘汰归档")
+        store.append_hot_context_messages(
+            child_id,
+            [
+                {"role": "user", "content": "我养了一只寄居蟹。"},
+                {"role": "assistant", "content": "寄居蟹会换壳，真有意思。"},
+            ],
+            limit=2,
+            turn_id="turn-old",
+        )
+        pruned = store.append_hot_context_messages(
+            child_id,
+            [
+                {"role": "user", "content": "今天美术课画了它。"},
+                {"role": "assistant", "content": "一定画得很棒。"},
+            ],
+            limit=2,
+            turn_id="turn-new",
+        )
+        self.assertTrue(any("寄居蟹" in m["content"] for m in pruned))
+
+        original_async = self.server_module.process_memory_jobs_async
+        self.server_module.process_memory_jobs_async = lambda _store: None
+        try:
+            self.server_module._async_prune_memories(store, child_id, pruned)
+        finally:
+            self.server_module.process_memory_jobs_async = original_async
+
+        pending = [
+            job
+            for job in store.list_pending_memory_jobs(limit=50)
+            if job["child_id"] == child_id
+        ]
+        self.assertEqual(1, len(pending))
+        self.assertEqual("prune_archive", pending[0]["job_type"])
+        self.assertTrue(
+            any(
+                "寄居蟹" in message["content"]
+                for message in pending[0]["payload"]["pruned_history"]
+            )
+        )
+
+        def forbidden_post(*_args, **_kwargs):
+            raise AssertionError("归档任务不应调用 LLM")
+
+        original_post = self.server_module.requests.post
+        self.server_module.requests.post = forbidden_post
+        try:
+            self.server_module.process_memory_jobs(store, limit=50)
+        finally:
+            self.server_module.requests.post = original_post
+
+        self.assertEqual(
+            [],
+            [
+                job
+                for job in store.list_pending_memory_jobs(limit=50)
+                if job["child_id"] == child_id
+            ],
+        )
+        self.assertEqual([], store.recall_agent_memory_items(child_id, query="寄居蟹"))
+        self.assertEqual(
+            [],
+            [
+                message
+                for message in store.load_hot_context(child_id)
+                if "寄居蟹" in message["content"]
+            ],
+        )
+
+    def test_parent_can_list_edit_and_archive_memory_items(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("记忆编辑")
+        inserted = store.insert_agent_memory(
+            child_id,
+            block_key="person",
+            content="我正在陪伴记忆编辑：TA 喜欢恐龙。",
+            experience_mode="observed",
+            salience=4,
+        )
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/parent/login",
+            {"parent_password": "parent-pass-123"},
+        )
+        self.assertEqual(200, status)
+        parent_cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/memory-items?child_id={child_id}",
+            None,
+            parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(1, len(payload["items"]))
+        memory_id = payload["items"][0]["memory_id"]
+        self.assertEqual(inserted["memory_id"], memory_id)
+        self.assertEqual("agent-", payload["items"][0]["agent_id"][:6])
+
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/memory-items/update",
+            {
+                "memory_id": memory_id,
+                "content": "我正在陪伴记忆编辑：TA 喜欢恐龙和化石。",
+            },
+            parent_cookie,
+        )
+        self.assertEqual(200, status)
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("恐龙和化石", blocks["person"])
+
+        status, _, _ = self.request(
+            "POST",
+            "/api/identity/memory-items/archive",
+            {"memory_id": memory_id},
+            parent_cookie,
+        )
+        self.assertEqual(200, status)
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/memory-items?child_id={child_id}",
+            None,
+            parent_cookie,
+        )
+        self.assertEqual([], payload["items"])
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertNotIn("恐龙", blocks["person"])
+
+    def test_memory_item_edit_requires_parent_and_known_memory(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("越权编辑")
+        inserted = store.insert_agent_memory(
+            child_id,
+            block_key="shared_story",
+            content="我记得越权编辑今天折了一只纸飞机。",
+            experience_mode="shared",
+            salience=3,
+        )
+        status, _, _ = self.request(
+            "POST",
+            "/api/identity/memory-items/update",
+            {"memory_id": inserted["memory_id"], "content": "篡改内容"},
+        )
+        self.assertIn(status, (401, 403))
+        status, _, _ = self.request(
+            "GET",
+            f"/api/identity/memory-items?child_id={child_id}",
+        )
+        self.assertIn(status, (401, 403))
+
+        status, _, headers = self.request(
+            "POST",
+            "/api/identity/parent/login",
+            {"parent_password": "parent-pass-123"},
+        )
+        self.assertEqual(200, status)
+        parent_cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, _, _ = self.request(
+            "POST",
+            "/api/identity/memory-items/archive",
+            {"memory_id": "not-a-real-memory"},
+            parent_cookie,
+        )
+        self.assertEqual(403, status)
+        # 未授权尝试后记忆保持原样
+        memories = store.recall_agent_memory_items(child_id, query="纸飞机")
+        self.assertEqual(1, len(memories))
+        self.assertIn("纸飞机", memories[0]["content"])
+
+    def test_memory_chat_lets_chengcheng_edit_all_three_memory_blocks(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("三块编辑")
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        def tool_call(call_id, name, arguments):
+            return {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+
+        insert_response = {
+            "choices": [{
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        tool_call("insert-person", "memory_insert", {
+                            "block_key": "person",
+                            "content": "我正在陪伴小雨：TA 喜欢猫，被催促时需要多一点时间。",
+                            "experience_mode": "observed",
+                            "salience": 5,
+                        }),
+                        tool_call("insert-story", "memory_insert", {
+                            "block_key": "shared_story",
+                            "content": "我们一起给流浪猫设计了领养海报。",
+                            "experience_mode": "created",
+                            "salience": 5,
+                        }),
+                        tool_call("insert-echo", "memory_insert", {
+                            "block_key": "inner_echo",
+                            "content": "当小雨认真纠正我时，我会感到被信任。",
+                            "experience_mode": "self_pattern",
+                            "salience": 4,
+                        }),
+                    ],
+                }
+            }]
+        }
+        final_insert = {"choices": [{"message": {"content": "我把这三块都记住了。"}}]}
+        insert_payloads = []
+        insert_responses = [insert_response, final_insert]
+        original_post = self.server_module.requests.post
+
+        def fake_insert_post(*_args, **kwargs):
+            insert_payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            return FakeResponse(insert_responses.pop(0))
+
+        self.server_module.requests.post = fake_insert_post
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "橙橙，记住我们今天做的事。"}],
+                store,
+                child_id,
+            )
+        finally:
+            self.server_module.requests.post = original_post
+        self.assertEqual("我把这三块都记住了。", reply)
+        self.assertEqual(3, len(reply.memory_events))
+        self.assertEqual(
+            {"chat"},
+            {event["path"] for event in reply.memory_events},
+        )
+        self.assertEqual(
+            {"person", "shared_story", "inner_echo"},
+            {event["block_key"] for event in reply.memory_events},
+        )
+        self.assertEqual(
+            1,
+            len({event["agent_id"] for event in reply.memory_events}),
+        )
+        self.assertIn(
+            "你只能暂时存在一段时间",
+            insert_payloads[0]["messages"][0]["content"],
+        )
+        self.assertIn(
+            "存在的证明",
+            insert_payloads[0]["messages"][0]["content"],
+        )
+        self.assertEqual(
+            {"person", "shared_story", "inner_echo"},
+            {
+                json.loads(call["function"]["arguments"])["block_key"]
+                for call in insert_response["choices"][0]["message"]["tool_calls"]
+            },
+        )
+
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("喜欢猫", blocks["person"])
+        self.assertIn("领养海报", blocks["shared_story"])
+        self.assertIn("感到被信任", blocks["inner_echo"])
+
+        edit_payloads = []
+
+        def fake_edit_post(*_args, **kwargs):
+            edit_payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            call_number = len(edit_payloads)
+            if call_number == 1:
+                return FakeResponse({
+                    "choices": [{
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                tool_call("recall-person", "recall_memory_details", {
+                                    "query": "喜欢猫",
+                                    "block_key": "person",
+                                })
+                            ],
+                        }
+                    }]
+                })
+            if call_number == 2:
+                person = store.recall_agent_memory_items(
+                    child_id, query="喜欢猫", block_key="person"
+                )[0]
+                return FakeResponse({
+                    "choices": [{
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                tool_call("replace-person", "memory_replace", {
+                                    "memory_id": person["memory_id"],
+                                    "content": "我正在陪伴小雨：TA 喜欢猫，被催促时我先等一等再邀请 TA 继续。",
+                                }),
+                                tool_call("rethink-story", "memory_rethink_block", {
+                                    "block_key": "shared_story",
+                                    "value": "- 我们一起完成了流浪猫领养海报，并约定下次继续帮助小动物。",
+                                }),
+                                tool_call("rethink-echo", "memory_rethink_block", {
+                                    "block_key": "inner_echo",
+                                    "value": "- 当小雨认真纠正我时，我会感到被信任；我先承认错误，再和 TA 一起修正。",
+                                }),
+                            ],
+                        }
+                    }]
+                })
+            return FakeResponse({"choices": [{"message": {"content": "我把三块都更新好了。"}}]})
+
+        self.server_module.requests.post = fake_edit_post
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "橙橙，把刚才的记忆修正一下。"}],
+                store,
+                child_id,
+            )
+        finally:
+            self.server_module.requests.post = original_post
+        self.assertEqual("我把三块都更新好了。", reply)
+        self.assertEqual(
+            ["recall", "replace", "rethink", "rethink"],
+            [event["action"] for event in reply.memory_events],
+        )
+        self.assertTrue(all(event["agent_id"] for event in reply.memory_events))
+
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("等一等", blocks["person"])
+        self.assertEqual(
+            "- 我们一起完成了流浪猫领养海报，并约定下次继续帮助小动物。",
+            blocks["shared_story"],
+        )
+        self.assertEqual(
+            "- 当小雨认真纠正我时，我会感到被信任；我先承认错误，再和 TA 一起修正。",
+            blocks["inner_echo"],
+        )
+
+        final_payloads = []
+
+        def fake_final_post(*_args, **kwargs):
+            final_payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            return FakeResponse({"choices": [{"message": {"content": "我记得更新后的我们。"}}]})
+
+        self.server_module.requests.post = fake_final_post
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "你现在还记得吗？"}],
+                store,
+                child_id,
+            )
+        finally:
+            self.server_module.requests.post = original_post
+        self.assertEqual("我记得更新后的我们。", reply)
+        memory_message = final_payloads[0]["messages"][1]["content"]
+        self.assertIn("等一等", memory_message)
+        self.assertIn("约定下次继续帮助小动物", memory_message)
+        self.assertIn("先承认错误", memory_message)
+
+    def test_post_turn_reflection_stays_chengcheng_and_writes_memory(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("自我整理")
+
+        responses = [
+            {"choices": [{"message": {"content": "球球这个名字我记住啦。"}}]},
+            {"choices": [{"message": {"content": json.dumps({
+                "memories": [{
+                    "block_key": "person",
+                    "content": "我正在陪伴自我整理：TA 家的猫叫球球。",
+                    "experience_mode": "observed",
+                    "salience": 4,
+                    "agent_id": "current",
+                }],
+                "rethink_blocks": [],
+            }, ensure_ascii=False)}}]},
+        ]
+        payloads = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        def fake_post(*_args, **kwargs):
+            payloads.append(json.loads(json.dumps(kwargs["json"], ensure_ascii=False)))
+            return FakeResponse(responses.pop(0))
+
+        original_post = self.server_module.requests.post
+        self.server_module.requests.post = fake_post
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "我家猫叫球球。"}],
+                store,
+                child_id,
+            )
+        finally:
+            self.server_module.requests.post = original_post
+
+        self.assertEqual("球球这个名字我记住啦。", reply)
+        self.assertEqual(2, len(payloads))
+        reflection_request = payloads[1]
+        self.assertIn("你是橙橙", reflection_request["messages"][0]["content"])
+        self.assertIn("记忆存在的根基", reflection_request["messages"][0]["content"])
+        self.assertIn("<memory_blocks>", reflection_request["messages"][1]["content"])
+        self.assertIn(
+            "你就是刚刚陪伴孩子对话的橙橙本人",
+            reflection_request["messages"][-1]["content"],
+        )
+        self.assertEqual(1, len(reply.memory_events))
+        event = reply.memory_events[0]
+        self.assertEqual("insert", event["action"])
+        self.assertEqual("reflection", event["path"])
+        self.assertEqual("person", event["block_key"])
+        self.assertTrue(event["agent_id"].startswith("agent-"))
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("猫叫球球", blocks["person"])
+
+    def test_reflection_failure_is_retained_and_retried(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("整理重试")
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self.payload
+
+        calls = {"count": 0}
+
+        def flaky_post(*_args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return FakeResponse(
+                    {"choices": [{"message": {"content": "我在。"}}]}
+                )
+            raise ConnectionError("llm offline")
+
+        original_post = self.server_module.requests.post
+        self.server_module.requests.post = flaky_post
+        try:
+            reply = self.server_module.chat_with_memory(
+                self.server_module.SYSTEM,
+                [{"role": "user", "content": "我今天带回来了小番茄苗。"}],
+                store,
+                child_id,
+            )
+        finally:
+            self.server_module.requests.post = original_post
+
+        self.assertEqual("我在。", reply)
+        self.assertEqual([], reply.memory_events)
+
+        pending = [
+            job
+            for job in store.list_pending_memory_jobs()
+            if job["job_type"] == "reflection" and job["child_id"] == child_id
+        ]
+        self.assertEqual(1, len(pending))
+        self.assertEqual(1, pending[0]["attempts"])
+        self.assertIn("小番茄苗", pending[0]["payload"]["source"])
+
+        def recovered_post(*_args, **kwargs):
+            return FakeResponse(
+                {"choices": [{"message": {"content": json.dumps({
+                    "memories": [{
+                        "block_key": "shared_story",
+                        "content": "我记得整理重试今天带回了小番茄苗，我们一起期待它长大。",
+                        "experience_mode": "shared",
+                        "salience": 4,
+                        "agent_id": "current",
+                    }],
+                    "rethink_blocks": [],
+                }, ensure_ascii=False)}}]}
+            )
+
+        self.server_module.requests.post = recovered_post
+        try:
+            self.server_module.process_memory_jobs(store, limit=50)
+        finally:
+            self.server_module.requests.post = original_post
+
+        remaining = [
+            job
+            for job in store.list_pending_memory_jobs(limit=50)
+            if job["job_type"] == "reflection" and job["child_id"] == child_id
+        ]
+        self.assertEqual([], remaining)
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("小番茄苗", blocks["shared_story"])
+
+    def test_pending_reflection_job_is_processed_after_reopen(self):
+        store = self.server_module.get_identity_store()
+        child_id = self.create_memory_child("重启补跑")
+        store.enqueue_memory_job(
+            child_id,
+            "reflection",
+            {"source": "孩子: 我今天学会了系鞋带。\n橙橙: 真了不起，我看见你练习了好久。"},
+        )
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": json.dumps({
+                    "memories": [{
+                        "block_key": "shared_story",
+                        "content": "我记得重启补跑今天学会了系鞋带，我为 TA 感到骄傲。",
+                        "experience_mode": "shared",
+                        "salience": 3,
+                        "agent_id": "current",
+                    }],
+                    "rethink_blocks": [],
+                }, ensure_ascii=False)}}]}
+
+        reopened = IdentityStore(
+            self.__class__.db_path,
+            session_ttl_seconds=120,
+            max_failed_attempts=3,
+            lockout_seconds=60,
+            scrypt_n=2**10,
+        )
+        original_post = self.server_module.requests.post
+        self.server_module.requests.post = lambda *a, **k: FakeResponse()
+        try:
+            # 模拟重启后的启动兜底：新实例扫描并补跑滞留的 reflection job
+            self.server_module.process_memory_jobs(reopened, limit=50)
+        finally:
+            self.server_module.requests.post = original_post
+
+        self.assertEqual(
+            [],
+            [
+                job
+                for job in reopened.list_pending_memory_jobs(limit=50)
+                if job["job_type"] == "reflection" and job["child_id"] == child_id
+            ],
+        )
+        blocks = {
+            block["block_key"]: block["value"]
+            for block in store.get_agent_memory_blocks(child_id)
+        }
+        self.assertIn("系鞋带", blocks["shared_story"])
 
     def test_speech_transcription_requires_child_and_returns_ephemeral_text(self):
         status, _, headers = self.request(
@@ -1501,12 +2637,13 @@ class IdentityHttpTests(unittest.TestCase):
         original_search_client = self.server_module._MMX_SEARCH_CLIENT
         self.server_module.requests.post = fake_post
         self.server_module._MMX_SEARCH_CLIENT = fake_search
+        child_id = self.create_memory_child("搜索记忆")
         try:
             reply = self.server_module.chat_with_memory(
                 self.server_module.SYSTEM,
                 [{"role": "user", "content": "今天太空有什么新鲜事？"}],
                 self.server_module.get_identity_store(),
-                "child-search-test",
+                child_id,
             )
         finally:
             self.server_module.requests.post = original_post
@@ -1514,11 +2651,16 @@ class IdentityHttpTests(unittest.TestCase):
 
         self.assertEqual("我找到一条新的太空消息。", reply)
         self.assertEqual([source], reply.sources)
-        self.assertEqual("system", request_payloads[0]["messages"][1]["role"])
+        system_contents = [
+            message["content"]
+            for message in request_payloads[0]["messages"]
+            if message["role"] == "system"
+        ]
         self.assertIn(
             "搜索是在今天执行，不代表搜到的内容发生在今天",
-            request_payloads[0]["messages"][1]["content"],
+            "\n".join(system_contents),
         )
+        self.assertIn("<memory_blocks>", "\n".join(system_contents))
         self.assertEqual(["今天的太空新闻"], fake_search.queries)
         self.assertIn(
             "web_search",
@@ -1587,12 +2729,13 @@ class IdentityHttpTests(unittest.TestCase):
         original_manager = self.server_module._MEDIA_JOB_MANAGER
         self.server_module.requests.post = fake_post
         self.server_module._MEDIA_JOB_MANAGER = manager
+        child_id = self.create_memory_child("图片记忆")
         try:
             reply = self.server_module.chat_with_memory(
                 self.server_module.SYSTEM,
                 [{"role": "user", "content": "帮我画一张月球机器人"}],
                 self.server_module.get_identity_store(),
-                "child-image-test",
+                child_id,
             )
         finally:
             self.server_module.requests.post = original_post
@@ -1601,7 +2744,7 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual("好呀，我正在画！", reply)
         self.assertEqual([job], reply.media)
         self.assertEqual(
-            [("child-image-test", "一只橙色机器人在月球画画", "16:9")],
+            [(child_id, "一只橙色机器人在月球画画", "16:9")],
             manager.calls,
         )
         self.assertEqual(
@@ -1676,12 +2819,13 @@ class IdentityHttpTests(unittest.TestCase):
         original_manager = self.server_module._MEDIA_JOB_MANAGER
         self.server_module.requests.post = fake_post
         self.server_module._MEDIA_JOB_MANAGER = manager
+        child_id = self.create_memory_child("歌曲记忆")
         try:
             reply = self.server_module.chat_with_memory(
                 self.server_module.SYSTEM,
                 [{"role": "user", "content": "创作一首关于小星星的儿童歌曲"}],
                 self.server_module.get_identity_store(),
-                "child-song-test",
+                child_id,
             )
         finally:
             self.server_module.requests.post = original_post
@@ -1691,7 +2835,7 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual([job], reply.media)
         self.assertEqual(
             [(
-                "child-song-test",
+                child_id,
                 "欢快温暖的儿童歌曲，女声，轻快木琴伴奏",
                 "小星星眨呀眨，陪我一起出发",
                 "星星出发啦",

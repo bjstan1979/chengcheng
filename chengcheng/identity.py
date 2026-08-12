@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -67,9 +67,9 @@ AGENT_MEMORY_BLOCK_DESCRIPTIONS = {
     "inner_echo": "我听到这个人的话时，我心里留下了什么。",
 }
 AGENT_MEMORY_BLOCK_LIMITS = {
-    "person": 900,
-    "shared_story": 1600,
-    "inner_echo": 700,
+    "person": 2000,
+    "shared_story": 3000,
+    "inner_echo": 2000,
 }
 AGENT_MEMORY_EXPERIENCE_MODES = (
     "shared",
@@ -553,6 +553,16 @@ class IdentityStore:
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (11, int(time.time())),
+                )
+            if version < 12:
+                for block_key, limit in AGENT_MEMORY_BLOCK_LIMITS.items():
+                    conn.execute(
+                        "UPDATE agent_memory_blocks SET chars_limit = ? WHERE block_key = ?",
+                        (limit, block_key),
+                    )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (12, int(time.time())),
                 )
         self._secure_database_files()
 
