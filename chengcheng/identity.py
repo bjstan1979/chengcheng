@@ -14,9 +14,12 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 11
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -53,6 +56,52 @@ SAFETY_SUPPORT_STRATEGIES = (
     "stop_contact_and_tell_parent",
     "nonjudgmental_disclosure_to_parent",
 )
+AGENT_MEMORY_BLOCK_KEYS = (
+    "person",
+    "shared_story",
+    "inner_echo",
+)
+AGENT_MEMORY_BLOCK_DESCRIPTIONS = {
+    "person": "我正在和什么样的人建立并维持关系。",
+    "shared_story": "我和这个人共同经历过什么，或我听这个人讲述过什么重要经历。",
+    "inner_echo": "我听到这个人的话时，我心里留下了什么。",
+}
+AGENT_MEMORY_BLOCK_LIMITS = {
+    "person": 900,
+    "shared_story": 1600,
+    "inner_echo": 700,
+}
+AGENT_MEMORY_EXPERIENCE_MODES = (
+    "shared",
+    "heard",
+    "created",
+    "repaired",
+    "observed",
+    "self_pattern",
+)
+SAFETY_SEVERITIES = ("none", "possible", "clear", "urgent", "historical")
+SAFETY_ASSESSMENT_STATUSES = ("pending", "processing", "processed", "failed")
+SAFETY_CASE_STATUSES = ("open", "monitoring", "resolved")
+SAFETY_DETECTORS = (
+    "rules",
+    "llm",
+    "chat_tool",
+    "parent",
+    "prune_recheck",
+    "migration",
+)
+SAFETY_DETAIL_AAD = b"chengcheng-safety-detail-v1"
+MEMORY_JOB_TYPES = (
+    "prune_rethink",
+    "prune_archive",
+    "block_compress",
+    "safety_recheck",
+    "migration_rethink",
+    "reflection",
+)
+MEMORY_JOB_STATUSES = ("pending", "running", "done", "failed")
+MEMORY_JOB_MAX_ATTEMPTS = 6
+MEMORY_JOB_STALE_RUNNING_SECONDS = 300
 MEMORY_SEARCH_ALIASES = {
     "self_harm": "自伤 自杀 不想活",
     "bullying": "霸凌 欺凌 欺负 排挤",
@@ -135,14 +184,53 @@ class IdentityStore:
         max_failed_attempts: int = 5,
         lockout_seconds: int = 300,
         scrypt_n: int = 2**14,
+        safety_key_path: str | Path | None = None,
     ):
         self.database_path = Path(database_path).expanduser().resolve()
+        self.safety_key_path = (
+            Path(safety_key_path).expanduser().resolve()
+            if safety_key_path
+            else self.database_path.parent / f".{self.database_path.name}.safety-key"
+        )
         self.session_ttl_seconds = max(60, int(session_ttl_seconds))
         self.max_failed_attempts = max(2, int(max_failed_attempts))
         self.lockout_seconds = max(10, int(lockout_seconds))
         self.scrypt_n = int(scrypt_n)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self._safety_key = self._load_or_create_safety_key()
         self._migrate()
+
+    def _load_or_create_safety_key(self) -> bytes:
+        """Load the local key used for safety details, creating it with 0600 if absent."""
+        path = self.safety_key_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            raw = path.read_bytes()
+            try:
+                key = bytes.fromhex(raw.decode("ascii").strip())
+            except (UnicodeDecodeError, ValueError):
+                key = raw
+            if len(key) != 32:
+                raise RuntimeError("safety key must be 32 bytes")
+        else:
+            key = os.urandom(32)
+            path.write_bytes(key.hex().encode("ascii"))
+        os.chmod(path, 0o600)
+        self._safety_key_id = hashlib.sha256(key).hexdigest()[:16]
+        return key
+
+    def _encrypt_sensitive(self, payload: dict) -> tuple[bytes, bytes, str]:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        nonce = os.urandom(12)
+        ciphertext = AESGCM(self._safety_key).encrypt(nonce, raw, SAFETY_DETAIL_AAD)
+        return ciphertext, nonce, self._safety_key_id
+
+    def _decrypt_sensitive(self, ciphertext: bytes, nonce: bytes) -> dict:
+        raw = AESGCM(self._safety_key).decrypt(nonce, bytes(ciphertext), SAFETY_DETAIL_AAD)
+        value = json.loads(raw.decode("utf-8"))
+        if not isinstance(value, dict):
+            raise ValidationError("sensitive payload must decode to an object")
+        return value
 
     def _secure_database_files(self) -> None:
         for suffix in ("", "-wal", "-shm"):
@@ -435,7 +523,637 @@ class IdentityStore:
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (7, int(time.time())),
                 )
+                version = 7
+
+            if version < 8:
+                self._migrate_agent_memory_schema(conn)
+                self._migrate_legacy_memories_to_agent_blocks(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (8, int(time.time())),
+                )
+                version = 8
+
+            if version < 9:
+                self._migrate_agent_identity_schema(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (9, int(time.time())),
+                )
+
+            if version < 10:
+                self._migrate_memory_jobs_reflection_schema(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (10, int(time.time())),
+                )
+
+            if version < 11:
+                self._migrate_memory_jobs_archive_schema(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (11, int(time.time())),
+                )
         self._secure_database_files()
+
+    def _migrate_memory_jobs_reflection_schema(self, conn) -> None:
+        """Allow durable post-turn reflection jobs in the memory job queue."""
+        row = conn.execute(
+            """
+            SELECT sql FROM sqlite_master
+            WHERE type = 'table' AND name = 'memory_jobs'
+            """
+        ).fetchone()
+        if row is None or "reflection" in str(row["sql"]):
+            return
+        conn.execute("ALTER TABLE memory_jobs RENAME TO memory_jobs_v9")
+        conn.execute(
+            """
+            CREATE TABLE memory_jobs (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL,
+                job_type TEXT NOT NULL CHECK(job_type IN (
+                    'prune_rethink', 'prune_archive', 'block_compress', 'safety_recheck',
+                    'migration_rethink', 'reflection'
+                )),
+                payload_ciphertext BLOB NOT NULL,
+                payload_nonce BLOB NOT NULL,
+                payload_key_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'running', 'done', 'failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO memory_jobs(
+                id, child_id, job_type, payload_ciphertext, payload_nonce,
+                payload_key_id, status, attempts, last_error, created_at, updated_at
+            )
+            SELECT id, child_id, job_type, payload_ciphertext, payload_nonce,
+                   payload_key_id, status, attempts, last_error, created_at, updated_at
+            FROM memory_jobs_v9
+            """
+        )
+        conn.execute("DROP TABLE memory_jobs_v9")
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_memory_jobs_status
+                ON memory_jobs(status, created_at)
+            """
+        )
+
+    def _migrate_memory_jobs_archive_schema(self, conn) -> None:
+        """Downgrade pruned-dialogue jobs to pure archive, no memory writes."""
+        row = conn.execute(
+            """
+            SELECT sql FROM sqlite_master
+            WHERE type = 'table' AND name = 'memory_jobs'
+            """
+        ).fetchone()
+        if row is not None and "prune_archive" not in str(row["sql"]):
+            conn.execute("ALTER TABLE memory_jobs RENAME TO memory_jobs_v10")
+            conn.execute(
+                """
+                CREATE TABLE memory_jobs (
+                    id TEXT PRIMARY KEY,
+                    child_id TEXT NOT NULL,
+                    job_type TEXT NOT NULL CHECK(job_type IN (
+                        'prune_rethink', 'prune_archive', 'block_compress',
+                        'safety_recheck', 'migration_rethink', 'reflection'
+                    )),
+                    payload_ciphertext BLOB NOT NULL,
+                    payload_nonce BLOB NOT NULL,
+                    payload_key_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending', 'running', 'done', 'failed')),
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO memory_jobs(
+                    id, child_id, job_type, payload_ciphertext, payload_nonce,
+                    payload_key_id, status, attempts, last_error, created_at, updated_at
+                )
+                SELECT id, child_id, job_type, payload_ciphertext, payload_nonce,
+                       payload_key_id, status, attempts, last_error, created_at, updated_at
+                FROM memory_jobs_v10
+                """
+            )
+            conn.execute("DROP TABLE memory_jobs_v10")
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_memory_jobs_status
+                    ON memory_jobs(status, created_at)
+                """
+            )
+        conn.execute(
+            """
+            UPDATE memory_jobs SET job_type = 'prune_archive', updated_at = ?
+            WHERE job_type = 'prune_rethink'
+            """,
+            (int(time.time()),),
+        )
+
+    def _migrate_agent_identity_schema(self, conn) -> None:
+        """Attach every agent-memory row to a claimable continuity identity."""
+        existing_items = []
+        existing_blocks = []
+        existing_revisions = []
+        item_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(agent_memory_items)")
+        }
+        if "agent_id" not in item_columns:
+            existing_items = conn.execute(
+                "SELECT * FROM agent_memory_items"
+            ).fetchall()
+            existing_blocks = conn.execute(
+                "SELECT * FROM agent_memory_blocks"
+            ).fetchall()
+            existing_revisions = conn.execute(
+                "SELECT * FROM agent_memory_block_revisions"
+            ).fetchall()
+            conn.execute("ALTER TABLE agent_memory_items RENAME TO agent_memory_items_v8")
+            conn.execute("ALTER TABLE agent_memory_blocks RENAME TO agent_memory_blocks_v8")
+            conn.execute(
+                "ALTER TABLE agent_memory_block_revisions RENAME TO agent_memory_block_revisions_v8"
+            )
+
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agent_memory_agents (
+                agent_id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                origin TEXT NOT NULL DEFAULT 'system',
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK(status IN ('active', 'archived')),
+                created_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_agents_child
+                ON agent_memory_agents(child_id, status, last_seen_at DESC);
+
+            CREATE TABLE IF NOT EXISTS agent_memory_current (
+                child_id TEXT PRIMARY KEY REFERENCES child_profiles(id) ON DELETE CASCADE,
+                agent_id TEXT NOT NULL REFERENCES agent_memory_agents(agent_id) ON DELETE CASCADE,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_memory_items (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                agent_id TEXT NOT NULL REFERENCES agent_memory_agents(agent_id) ON DELETE CASCADE,
+                block_key TEXT NOT NULL
+                    CHECK(block_key IN ('person', 'shared_story', 'inner_echo')),
+                content TEXT NOT NULL,
+                experience_mode TEXT CHECK(experience_mode IN (
+                    'shared', 'heard', 'created', 'repaired', 'observed', 'self_pattern'
+                )),
+                salience INTEGER NOT NULL CHECK(salience BETWEEN 1 AND 5),
+                confidence TEXT NOT NULL DEFAULT 'medium'
+                    CHECK(confidence IN ('low', 'medium', 'high')),
+                source_turn_id TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK(status IN ('active', 'compressed', 'archived')),
+                fingerprint TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_confirmed_at INTEGER,
+                superseded_by TEXT,
+                UNIQUE(child_id, agent_id, fingerprint)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_items_child_agent_block
+                ON agent_memory_items(child_id, agent_id, block_key, status, salience, updated_at);
+
+            CREATE TABLE IF NOT EXISTS agent_memory_blocks (
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                agent_id TEXT NOT NULL REFERENCES agent_memory_agents(agent_id) ON DELETE CASCADE,
+                block_key TEXT NOT NULL
+                    CHECK(block_key IN ('person', 'shared_story', 'inner_echo')),
+                value TEXT NOT NULL,
+                chars_limit INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY(child_id, agent_id, block_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_memory_block_revisions (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                block_key TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                value TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_revisions_child_agent
+                ON agent_memory_block_revisions(child_id, agent_id, block_key, version);
+            """
+        )
+
+        child_ids = {
+            row["child_id"] for row in existing_items
+        } | {
+            row["child_id"] for row in existing_blocks
+        }
+        child_ids.update(
+            row["id"] for row in conn.execute("SELECT id FROM child_profiles").fetchall()
+        )
+        now = int(time.time())
+        child_agents = {}
+        for child_id in child_ids:
+            agent_id = f"agent-{uuid.uuid4().hex[:12]}"
+            child_agents[child_id] = agent_id
+            conn.execute(
+                """
+                INSERT INTO agent_memory_agents(
+                    agent_id, child_id, origin, status, created_at, last_seen_at
+                ) VALUES(?, ?, 'migration', 'active', ?, ?)
+                """,
+                (agent_id, child_id, now, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO agent_memory_current(child_id, agent_id, updated_at)
+                VALUES(?, ?, ?)
+                """,
+                (child_id, agent_id, now),
+            )
+
+        for row in existing_items:
+            conn.execute(
+                """
+                INSERT INTO agent_memory_items(
+                    id, child_id, agent_id, block_key, content, experience_mode,
+                    salience, confidence, source_turn_id, status, fingerprint,
+                    created_at, updated_at, last_confirmed_at, superseded_by
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    row["child_id"],
+                    child_agents[row["child_id"]],
+                    row["block_key"],
+                    row["content"],
+                    row["experience_mode"],
+                    row["salience"],
+                    row["confidence"],
+                    row["source_turn_id"],
+                    row["status"],
+                    row["fingerprint"],
+                    row["created_at"],
+                    row["updated_at"],
+                    row["last_confirmed_at"],
+                    row["superseded_by"],
+                ),
+            )
+        for row in existing_blocks:
+            conn.execute(
+                """
+                INSERT INTO agent_memory_blocks(
+                    child_id, agent_id, block_key, value, chars_limit, version, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["child_id"],
+                    child_agents[row["child_id"]],
+                    row["block_key"],
+                    row["value"],
+                    row["chars_limit"],
+                    row["version"],
+                    row["updated_at"],
+                ),
+            )
+        for row in existing_revisions:
+            conn.execute(
+                """
+                INSERT INTO agent_memory_block_revisions(
+                    id, child_id, agent_id, block_key, version, value, reason, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    row["child_id"],
+                    child_agents[row["child_id"]],
+                    row["block_key"],
+                    row["version"],
+                    row["value"],
+                    row["reason"],
+                    row["created_at"],
+                ),
+            )
+
+        for table in (
+            "agent_memory_items_v8",
+            "agent_memory_blocks_v8",
+            "agent_memory_block_revisions_v8",
+        ):
+            conn.execute(f"DROP TABLE IF EXISTS {table}")
+
+        for child_id, agent_id in child_agents.items():
+            self._rebuild_agent_memory_blocks(
+                conn, child_id, agent_id=agent_id, reason="agent_identity_migration"
+            )
+
+    def _migrate_agent_memory_schema(self, conn) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agent_memory_items (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                block_key TEXT NOT NULL
+                    CHECK(block_key IN ('person', 'shared_story', 'inner_echo')),
+                content TEXT NOT NULL,
+                experience_mode TEXT CHECK(experience_mode IN (
+                    'shared', 'heard', 'created', 'repaired', 'observed', 'self_pattern'
+                )),
+                salience INTEGER NOT NULL CHECK(salience BETWEEN 1 AND 5),
+                confidence TEXT NOT NULL DEFAULT 'medium'
+                    CHECK(confidence IN ('low', 'medium', 'high')),
+                source_turn_id TEXT,
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK(status IN ('active', 'compressed', 'archived')),
+                fingerprint TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_confirmed_at INTEGER,
+                superseded_by TEXT,
+                UNIQUE(child_id, fingerprint)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_items_child_block
+                ON agent_memory_items(child_id, block_key, status, salience, updated_at);
+
+            CREATE TABLE IF NOT EXISTS agent_memory_blocks (
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                block_key TEXT NOT NULL
+                    CHECK(block_key IN ('person', 'shared_story', 'inner_echo')),
+                value TEXT NOT NULL,
+                chars_limit INTEGER NOT NULL,
+                version INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY(child_id, block_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_memory_block_revisions (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL,
+                block_key TEXT NOT NULL,
+                version INTEGER NOT NULL,
+                value TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_revisions_child
+                ON agent_memory_block_revisions(child_id, block_key, version);
+
+            CREATE TABLE IF NOT EXISTS memory_jobs (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL,
+                job_type TEXT NOT NULL CHECK(job_type IN (
+                    'prune_rethink', 'prune_archive', 'block_compress', 'safety_recheck',
+                    'migration_rethink', 'reflection'
+                )),
+                payload_ciphertext BLOB NOT NULL,
+                payload_nonce BLOB NOT NULL,
+                payload_key_id TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'running', 'done', 'failed')),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_memory_jobs_status
+                ON memory_jobs(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS safety_cases (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                status TEXT NOT NULL CHECK(status IN ('open', 'monitoring', 'resolved')),
+                primary_risk_category TEXT NOT NULL,
+                highest_severity TEXT NOT NULL,
+                current_summary TEXT NOT NULL,
+                support_strategy TEXT NOT NULL,
+                opened_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                resolved_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_safety_cases_child
+                ON safety_cases(child_id, status, updated_at);
+
+            CREATE TABLE IF NOT EXISTS safety_events (
+                id TEXT PRIMARY KEY,
+                case_id TEXT NOT NULL REFERENCES safety_cases(id) ON DELETE CASCADE,
+                child_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL,
+                risk_category TEXT NOT NULL,
+                severity TEXT NOT NULL
+                    CHECK(severity IN ('possible', 'clear', 'urgent', 'historical')),
+                detector TEXT NOT NULL CHECK(detector IN (
+                    'rules', 'llm', 'chat_tool', 'parent', 'prune_recheck', 'migration'
+                )),
+                abstract_summary TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_safety_events_case
+                ON safety_events(case_id, created_at);
+
+            CREATE TABLE IF NOT EXISTS safety_assessments (
+                id TEXT PRIMARY KEY,
+                child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                turn_id TEXT NOT NULL UNIQUE,
+                encrypted_source BLOB,
+                source_nonce BLOB,
+                source_key_id TEXT,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending', 'processing', 'processed', 'failed')),
+                severity TEXT CHECK(severity IN ('none', 'possible', 'clear', 'urgent')),
+                risk_category TEXT,
+                support_strategy TEXT,
+                event_id TEXT REFERENCES safety_events(id),
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at INTEGER NOT NULL,
+                processed_at INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_safety_assessments_status
+                ON safety_assessments(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS safety_event_details (
+                event_id TEXT PRIMARY KEY REFERENCES safety_events(id) ON DELETE CASCADE,
+                ciphertext BLOB NOT NULL,
+                nonce BLOB NOT NULL,
+                key_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS safety_access_audit (
+                id TEXT PRIMARY KEY,
+                event_id TEXT NOT NULL REFERENCES safety_events(id) ON DELETE CASCADE,
+                parent_identity TEXT NOT NULL,
+                accessed_at INTEGER NOT NULL
+            );
+            """
+        )
+
+    def _migrate_legacy_memories_to_agent_blocks(self, conn) -> None:
+        children = conn.execute("SELECT id FROM child_profiles").fetchall()
+        for child in children:
+            now = int(time.time())
+            for block_key in AGENT_MEMORY_BLOCK_KEYS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO agent_memory_blocks(
+                        child_id, block_key, value, chars_limit, version, updated_at
+                    ) VALUES(?, ?, '', ?, 1, ?)
+                    """,
+                    (
+                        child["id"],
+                        block_key,
+                        AGENT_MEMORY_BLOCK_LIMITS[block_key],
+                        now,
+                    ),
+                )
+
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='long_term_memories'"
+        ).fetchone()
+        if table_exists is None:
+            return
+        already_migrated = conn.execute(
+            "SELECT 1 FROM agent_memory_items LIMIT 1"
+        ).fetchone()
+        safety_migrated = conn.execute(
+            "SELECT 1 FROM safety_events WHERE detector = 'migration' LIMIT 1"
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT * FROM long_term_memories ORDER BY child_id, created_at, id"
+        ).fetchall()
+        now = int(time.time())
+        if already_migrated is None:
+            for row in rows:
+                if row["memory_type"] != "normal":
+                    continue
+                category = row["category"]
+                summary = row["summary"]
+                if category == "preference":
+                    block_key = "person"
+                    content = f"我正在陪伴这个孩子：TA 的偏好是{summary}。"
+                    experience_mode = "observed"
+                    salience = 3
+                elif category == "relationship":
+                    block_key = "person"
+                    content = f"我记得 TA 的重要关系：{summary}。"
+                    experience_mode = "observed"
+                    salience = 4
+                elif category == "strength":
+                    block_key = "person"
+                    content = f"我看见 TA 的优势：{summary}。"
+                    experience_mode = "observed"
+                    salience = 3
+                elif category == "support_preference":
+                    block_key = "person"
+                    content = f"TA 希望我这样支持：{summary}。"
+                    experience_mode = "observed"
+                    salience = 4
+                else:
+                    block_key = "shared_story"
+                    content = f"我听 TA 说过的重要经历：{summary}。"
+                    experience_mode = "heard"
+                    salience = 3
+                fingerprint = self._memory_fingerprint(
+                    "agent", block_key, content
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO agent_memory_items(
+                        id, child_id, block_key, content, experience_mode, salience,
+                        confidence, source_turn_id, status, fingerprint, created_at,
+                        updated_at, last_confirmed_at, superseded_by
+                    ) VALUES(?, ?, ?, ?, ?, ?, 'medium', NULL, ?, ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        row["child_id"],
+                        block_key,
+                        self._clean_text(
+                            content, field="agent memory content", minimum=1, maximum=500
+                        ),
+                        experience_mode,
+                        salience,
+                        row["status"],
+                        fingerprint,
+                        row["created_at"],
+                        row["updated_at"],
+                        row["updated_at"],
+                    ),
+                )
+
+        if safety_migrated is None:
+            for row in rows:
+                if row["memory_type"] != "safety":
+                    continue
+                case_id = str(uuid.uuid4())
+                event_id = str(uuid.uuid4())
+                summary = (
+                    "由旧版抽象安全记忆迁移而来："
+                    f"风险类别 {row['category']}，支持策略 {row['support_strategy']}。"
+                )
+                conn.execute(
+                    """
+                    INSERT INTO safety_cases(
+                        id, child_id, status, primary_risk_category, highest_severity,
+                        current_summary, support_strategy, opened_at, updated_at, resolved_at
+                    ) VALUES(?, ?, 'monitoring', ?, 'historical', ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        case_id,
+                        row["child_id"],
+                        row["category"],
+                        summary,
+                        row["support_strategy"],
+                        row["created_at"],
+                        row["updated_at"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO safety_events(
+                        id, case_id, child_id, turn_id, risk_category, severity,
+                        detector, abstract_summary, created_at
+                    ) VALUES(?, ?, ?, ?, ?, 'historical', 'migration', ?, ?)
+                    """,
+                    (
+                        event_id,
+                        case_id,
+                        row["child_id"],
+                        f"legacy-{row['id']}",
+                        row["category"],
+                        summary,
+                        row["created_at"],
+                    ),
+                )
+
+        # v9 migration immediately assigns an agent identity and rebuilds these blocks.
 
     @staticmethod
     def _clean_text(value, *, field: str, minimum: int, maximum: int) -> str:
@@ -1416,6 +2134,1302 @@ class IdentityStore:
                 (child_id,),
             ).fetchall()
         return [self._memory_dict(row) for row in rows]
+
+    @staticmethod
+    def _agent_block_key(value: str) -> str:
+        selected = str(value or "")
+        if selected not in AGENT_MEMORY_BLOCK_KEYS:
+            raise ValidationError("invalid agent memory block")
+        return selected
+
+    @staticmethod
+    def _agent_experience_mode(value: str | None, block_key: str) -> str:
+        if value is None or value == "":
+            return "self_pattern" if block_key == "inner_echo" else "observed"
+        selected = str(value)
+        if selected not in AGENT_MEMORY_EXPERIENCE_MODES:
+            raise ValidationError("invalid agent memory experience mode")
+        return selected
+
+    @staticmethod
+    def _agent_memory_content(value) -> str:
+        if not isinstance(value, str):
+            raise ValidationError("agent memory content must be text")
+        content = " ".join(value.split())
+        if not 1 <= len(content) <= 500:
+            raise ValidationError("agent memory content must be 1-500 characters")
+        if any(ord(char) < 32 for char in content):
+            raise ValidationError("agent memory content contains control characters")
+        return content
+
+    def _create_agent_identity_conn(
+        self, conn, child_id: str, *, origin: str = "model"
+    ) -> str:
+        agent_id = f"agent-{uuid.uuid4().hex[:12]}"
+        now = int(time.time())
+        conn.execute(
+            """
+            INSERT INTO agent_memory_agents(
+                agent_id, child_id, origin, status, created_at, last_seen_at
+            ) VALUES(?, ?, ?, 'active', ?, ?)
+            """,
+            (agent_id, child_id, origin, now, now),
+        )
+        for block_key in AGENT_MEMORY_BLOCK_KEYS:
+            conn.execute(
+                """
+                INSERT INTO agent_memory_blocks(
+                    child_id, agent_id, block_key, value, chars_limit, version, updated_at
+                ) VALUES(?, ?, ?, '', ?, 1, ?)
+                """,
+                (child_id, agent_id, block_key, AGENT_MEMORY_BLOCK_LIMITS[block_key], now),
+            )
+        conn.execute(
+            """
+            INSERT INTO agent_memory_current(child_id, agent_id, updated_at)
+            VALUES(?, ?, ?)
+            ON CONFLICT(child_id) DO UPDATE SET
+                agent_id = excluded.agent_id,
+                updated_at = excluded.updated_at
+            """,
+            (child_id, agent_id, now),
+        )
+        return agent_id
+
+    def _ensure_current_agent_id(self, conn, child_id: str) -> str:
+        row = conn.execute(
+            """
+            SELECT agent_id FROM agent_memory_current WHERE child_id = ?
+            """,
+            (child_id,),
+        ).fetchone()
+        if row is not None:
+            return row["agent_id"]
+        return self._create_agent_identity_conn(conn, child_id, origin="system")
+
+    def _resolve_agent_id_conn(
+        self,
+        conn,
+        child_id: str,
+        agent_id: str | None = None,
+        *,
+        make_current: bool = True,
+    ) -> str:
+        requested = str(agent_id or "").strip()
+        if requested in ("", "current"):
+            return self._ensure_current_agent_id(conn, child_id)
+        if requested == "new":
+            return self._create_agent_identity_conn(conn, child_id, origin="model")
+        row = conn.execute(
+            """
+            SELECT agent_id FROM agent_memory_agents
+            WHERE child_id = ? AND agent_id = ? AND status = 'active'
+            """,
+            (child_id, requested),
+        ).fetchone()
+        if row is None:
+            raise ValidationError("unknown agent_id for this child")
+        now = int(time.time())
+        conn.execute(
+            """
+            UPDATE agent_memory_agents SET last_seen_at = ? WHERE agent_id = ?
+            """,
+            (now, requested),
+        )
+        if make_current:
+            conn.execute(
+                """
+                INSERT INTO agent_memory_current(child_id, agent_id, updated_at)
+                VALUES(?, ?, ?)
+                ON CONFLICT(child_id) DO UPDATE SET
+                    agent_id = excluded.agent_id,
+                    updated_at = excluded.updated_at
+                """,
+                (child_id, requested, now),
+            )
+        return requested
+
+    def _ensure_agent_memory_blocks(
+        self, conn, child_id: str, agent_id: str | None = None
+    ) -> str:
+        selected_agent = agent_id or self._ensure_current_agent_id(conn, child_id)
+        now = int(time.time())
+        for block_key in AGENT_MEMORY_BLOCK_KEYS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO agent_memory_blocks(
+                    child_id, agent_id, block_key, value, chars_limit, version, updated_at
+                ) VALUES(?, ?, ?, '', ?, 1, ?)
+                """,
+                (child_id, selected_agent, block_key, AGENT_MEMORY_BLOCK_LIMITS[block_key], now),
+            )
+        return selected_agent
+
+    def list_agent_memory_agents(self, child_id: str) -> list[dict]:
+        with self._connect() as conn:
+            current = self._ensure_current_agent_id(conn, str(child_id or ""))
+            rows = conn.execute(
+                """
+                SELECT a.*, COUNT(i.id) AS memory_count
+                FROM agent_memory_agents a
+                LEFT JOIN agent_memory_items i
+                  ON i.agent_id = a.agent_id AND i.status != 'archived'
+                WHERE a.child_id = ?
+                GROUP BY a.agent_id
+                ORDER BY a.last_seen_at DESC, a.created_at DESC
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+        return [
+            {
+                "agent_id": row["agent_id"],
+                "origin": row["origin"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "last_seen_at": row["last_seen_at"],
+                "memory_count": row["memory_count"],
+                "is_current": row["agent_id"] == current,
+            }
+            for row in rows
+        ]
+
+    def _record_block_revision(
+        self,
+        conn,
+        child_id: str,
+        agent_id: str,
+        block_key: str,
+        version: int,
+        value: str,
+        reason: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO agent_memory_block_revisions(
+                id, child_id, agent_id, block_key, version, value, reason, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(uuid.uuid4()),
+                child_id,
+                agent_id,
+                block_key,
+                version,
+                value,
+                reason,
+                int(time.time()),
+            ),
+        )
+
+    def _enqueue_memory_job_conn(
+        self, conn, child_id: str, job_type: str, payload: dict
+    ) -> str:
+        if job_type not in MEMORY_JOB_TYPES:
+            raise ValidationError("invalid memory job type")
+        ciphertext, nonce, key_id = self._encrypt_sensitive(payload)
+        job_id = str(uuid.uuid4())
+        now = int(time.time())
+        conn.execute(
+            """
+            INSERT INTO memory_jobs(
+                id, child_id, job_type, payload_ciphertext, payload_nonce,
+                payload_key_id, status, attempts, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+            """,
+            (job_id, child_id, job_type, ciphertext, nonce, key_id, now, now),
+        )
+        return job_id
+
+    def _set_agent_block_value_conn(
+        self,
+        conn,
+        child_id: str,
+        agent_id: str,
+        block_key: str,
+        value: str,
+        *,
+        reason: str,
+    ) -> dict:
+        limit = AGENT_MEMORY_BLOCK_LIMITS[block_key]
+        if len(value) > limit:
+            raise ValidationError(f"{block_key} block exceeds {limit} characters")
+        row = conn.execute(
+            """
+            SELECT version FROM agent_memory_blocks
+            WHERE child_id = ? AND agent_id = ? AND block_key = ?
+            """,
+            (child_id, agent_id, block_key),
+        ).fetchone()
+        if row is None:
+            self._ensure_agent_memory_blocks(conn, child_id, agent_id)
+            row = conn.execute(
+                """
+                SELECT version FROM agent_memory_blocks
+                WHERE child_id = ? AND agent_id = ? AND block_key = ?
+                """,
+                (child_id, agent_id, block_key),
+            ).fetchone()
+        version = int(row["version"]) + 1
+        now = int(time.time())
+        conn.execute(
+            """
+            UPDATE agent_memory_blocks
+            SET value = ?, version = ?, updated_at = ?
+            WHERE child_id = ? AND agent_id = ? AND block_key = ?
+            """,
+            (value, version, now, child_id, agent_id, block_key),
+        )
+        self._record_block_revision(
+            conn, child_id, agent_id, block_key, version, value, reason
+        )
+        return {
+            "child_id": child_id,
+            "agent_id": agent_id,
+            "block_key": block_key,
+            "value": value,
+            "chars_limit": limit,
+            "chars_current": len(value),
+            "version": version,
+            "updated_at": now,
+        }
+
+    def _append_agent_memory_to_block_conn(
+        self, conn, child_id: str, agent_id: str, block_key: str, content: str
+    ) -> str:
+        self._ensure_agent_memory_blocks(conn, child_id, agent_id)
+        row = conn.execute(
+            """
+            SELECT value, chars_limit, version FROM agent_memory_blocks
+            WHERE child_id = ? AND agent_id = ? AND block_key = ?
+            """,
+            (child_id, agent_id, block_key),
+        ).fetchone()
+        line = f"- {content}"
+        value = row["value"]
+        candidate = f"{value}\n{line}" if value else line
+        if line in value:
+            return "visible"
+        if len(candidate) <= int(row["chars_limit"]):
+            self._set_agent_block_value_conn(
+                conn,
+                child_id,
+                agent_id,
+                block_key,
+                candidate,
+                reason="memory_insert",
+            )
+            return "visible"
+        self._enqueue_memory_job_conn(
+            conn,
+            child_id,
+            "block_compress",
+            {"agent_id": agent_id, "block_key": block_key, "reason": "block_full"},
+        )
+        return "pending_compression"
+
+    def _remove_agent_memory_from_block_conn(
+        self, conn, child_id: str, agent_id: str, block_key: str, content: str
+    ) -> None:
+        row = conn.execute(
+            """
+            SELECT value FROM agent_memory_blocks
+            WHERE child_id = ? AND agent_id = ? AND block_key = ?
+            """,
+            (child_id, agent_id, block_key),
+        ).fetchone()
+        if row is None:
+            return
+        line = f"- {content}"
+        lines = [item for item in row["value"].splitlines() if item != line]
+        self._set_agent_block_value_conn(
+            conn,
+            child_id,
+            agent_id,
+            block_key,
+            "\n".join(lines),
+            reason="memory_archive",
+        )
+
+    def _rebuild_agent_memory_blocks(
+        self, conn, child_id: str, *, reason: str, agent_id: str | None = None
+    ) -> None:
+        selected_agent = self._ensure_agent_memory_blocks(conn, child_id, agent_id)
+        for block_key in AGENT_MEMORY_BLOCK_KEYS:
+            rows = conn.execute(
+                """
+                SELECT content FROM agent_memory_items
+                WHERE child_id = ? AND agent_id = ? AND block_key = ? AND status = 'active'
+                ORDER BY salience DESC, last_confirmed_at DESC, updated_at DESC, id
+                """,
+                (child_id, selected_agent, block_key),
+            ).fetchall()
+            value = ""
+            omitted = False
+            for row in rows:
+                line = f"- {row['content']}"
+                candidate = f"{value}\n{line}" if value else line
+                if len(candidate) > AGENT_MEMORY_BLOCK_LIMITS[block_key]:
+                    omitted = True
+                    continue
+                value = candidate
+            self._set_agent_block_value_conn(
+                conn, child_id, selected_agent, block_key, value, reason=reason
+            )
+            if omitted:
+                self._enqueue_memory_job_conn(
+                    conn,
+                    child_id,
+                    "block_compress",
+                    {"agent_id": selected_agent, "block_key": block_key, "reason": reason},
+                )
+
+    @staticmethod
+    def _agent_memory_item_dict(row: sqlite3.Row) -> dict:
+        return {
+            "memory_id": row["id"],
+            "agent_id": row["agent_id"],
+            "block_key": row["block_key"],
+            "content": row["content"],
+            "experience_mode": row["experience_mode"],
+            "salience": row["salience"],
+            "confidence": row["confidence"],
+            "source_turn_id": row["source_turn_id"],
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "last_confirmed_at": row["last_confirmed_at"],
+            "superseded_by": row["superseded_by"],
+        }
+
+    def insert_agent_memory(
+        self,
+        child_id: str,
+        *,
+        block_key: str,
+        content: str,
+        experience_mode: str | None = None,
+        salience: int = 3,
+        confidence: str = "medium",
+        source_turn_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict:
+        selected_block = self._agent_block_key(block_key)
+        clean_content = self._agent_memory_content(content)
+        selected_mode = self._agent_experience_mode(experience_mode, selected_block)
+        selected_salience = max(1, min(int(salience), 5))
+        if confidence not in ("low", "medium", "high"):
+            raise ValidationError("invalid agent memory confidence")
+        fingerprint = self._memory_fingerprint(
+            "agent", selected_block, clean_content
+        )
+        now = int(time.time())
+        child_key = str(child_id or "")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            child = conn.execute(
+                "SELECT 1 FROM child_profiles WHERE id = ? AND active = 1",
+                (child_key,),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("active child profile is required")
+            selected_agent = self._resolve_agent_id_conn(conn, child_key, agent_id)
+            self._ensure_agent_memory_blocks(conn, child_key, selected_agent)
+            existing = conn.execute(
+                """
+                SELECT * FROM agent_memory_items
+                WHERE child_id = ? AND agent_id = ? AND fingerprint = ?
+                """,
+                (child_key, selected_agent, fingerprint),
+            ).fetchone()
+            if existing is not None:
+                conn.execute(
+                    """
+                    UPDATE agent_memory_items
+                    SET status = 'active', salience = ?, confidence = ?,
+                        source_turn_id = COALESCE(?, source_turn_id),
+                        updated_at = ?, last_confirmed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        selected_salience,
+                        confidence,
+                        source_turn_id,
+                        now,
+                        now,
+                        existing["id"],
+                    ),
+                )
+                memory_id = existing["id"]
+                block_status = "visible"
+            else:
+                memory_id = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO agent_memory_items(
+                        id, child_id, agent_id, block_key, content, experience_mode, salience,
+                        confidence, source_turn_id, status, fingerprint, created_at,
+                        updated_at, last_confirmed_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
+                    """,
+                    (
+                        memory_id,
+                        child_key,
+                        selected_agent,
+                        selected_block,
+                        clean_content,
+                        selected_mode,
+                        selected_salience,
+                        confidence,
+                        source_turn_id,
+                        fingerprint,
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                block_status = self._append_agent_memory_to_block_conn(
+                    conn, child_key, selected_agent, selected_block, clean_content
+                )
+            row = conn.execute(
+                "SELECT * FROM agent_memory_items WHERE id = ?", (memory_id,)
+            ).fetchone()
+        self._secure_database_files()
+        result = self._agent_memory_item_dict(row)
+        result["block_status"] = block_status
+        return result
+
+    def replace_agent_memory(
+        self, child_id: str, memory_id: str, *, content: str
+    ) -> dict:
+        clean_content = self._agent_memory_content(content)
+        child_key = str(child_id or "")
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM agent_memory_items
+                WHERE id = ? AND child_id = ? AND status = 'active'
+                """,
+                (str(memory_id or ""), child_key),
+            ).fetchone()
+            if row is None:
+                raise AuthorizationError("active agent memory was not found")
+            selected_agent = self._resolve_agent_id_conn(
+                conn, child_key, row["agent_id"]
+            )
+            fingerprint = self._memory_fingerprint(
+                "agent", row["block_key"], clean_content
+            )
+            duplicate = conn.execute(
+                """
+                SELECT id FROM agent_memory_items
+                WHERE child_id = ? AND agent_id = ? AND fingerprint = ? AND id != ?
+                """,
+                (child_key, selected_agent, fingerprint, memory_id),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValidationError("an equivalent agent memory already exists")
+            conn.execute(
+                """
+                UPDATE agent_memory_items
+                SET content = ?, fingerprint = ?, updated_at = ?, last_confirmed_at = ?
+                WHERE id = ?
+                """,
+                (clean_content, fingerprint, now, now, memory_id),
+            )
+            self._remove_agent_memory_from_block_conn(
+                conn, child_key, selected_agent, row["block_key"], row["content"]
+            )
+            self._append_agent_memory_to_block_conn(
+                conn, child_key, selected_agent, row["block_key"], clean_content
+            )
+            updated = conn.execute(
+                "SELECT * FROM agent_memory_items WHERE id = ?", (memory_id,)
+            ).fetchone()
+        return self._agent_memory_item_dict(updated)
+
+    def archive_agent_memory(self, child_id: str, memory_id: str) -> dict:
+        child_key = str(child_id or "")
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT * FROM agent_memory_items
+                WHERE id = ? AND child_id = ? AND status = 'active'
+                """,
+                (str(memory_id or ""), child_key),
+            ).fetchone()
+            if row is None:
+                raise AuthorizationError("active agent memory was not found")
+            selected_agent = self._resolve_agent_id_conn(
+                conn, child_key, row["agent_id"]
+            )
+            conn.execute(
+                """
+                UPDATE agent_memory_items
+                SET status = 'archived', updated_at = ?
+                WHERE id = ?
+                """,
+                (now, memory_id),
+            )
+            self._remove_agent_memory_from_block_conn(
+                conn, child_key, selected_agent, row["block_key"], row["content"]
+            )
+            archived = conn.execute(
+                "SELECT * FROM agent_memory_items WHERE id = ?", (memory_id,)
+            ).fetchone()
+        return self._agent_memory_item_dict(archived)
+
+    def rethink_agent_memory_block(
+        self,
+        child_id: str,
+        block_key: str,
+        value: str,
+        *,
+        reason: str = "agent_rethink",
+        agent_id: str | None = None,
+    ) -> dict:
+        selected_block = self._agent_block_key(block_key)
+        if not isinstance(value, str):
+            raise ValidationError("agent memory block value must be text")
+        clean_value = value.strip()
+        limit = AGENT_MEMORY_BLOCK_LIMITS[selected_block]
+        if len(clean_value) > limit:
+            raise ValidationError(f"{selected_block} block exceeds {limit} characters")
+        child_key = str(child_id or "")
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            child = conn.execute(
+                "SELECT 1 FROM child_profiles WHERE id = ? AND active = 1",
+                (child_key,),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("active child profile is required")
+            selected_agent = self._resolve_agent_id_conn(conn, child_key, agent_id)
+            self._ensure_agent_memory_blocks(conn, child_key, selected_agent)
+            conn.execute(
+                """
+                UPDATE agent_memory_items
+                SET status = 'compressed', updated_at = ?
+                WHERE child_id = ? AND agent_id = ? AND block_key = ? AND status = 'active'
+                """,
+                (now, child_key, selected_agent, selected_block),
+            )
+            block = self._set_agent_block_value_conn(
+                conn, child_key, selected_agent, selected_block, clean_value, reason=reason
+            )
+        return block
+
+    def get_agent_memory_blocks(
+        self, child_id: str, *, agent_id: str | None = None
+    ) -> list[dict]:
+        child_key = str(child_id or "")
+        with self._connect() as conn:
+            selected_agent = self._resolve_agent_id_conn(
+                conn, child_key, agent_id, make_current=agent_id is None
+            )
+            self._ensure_agent_memory_blocks(conn, child_key, selected_agent)
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_memory_blocks
+                WHERE child_id = ? AND agent_id = ?
+                ORDER BY CASE block_key
+                    WHEN 'person' THEN 0
+                    WHEN 'shared_story' THEN 1
+                    ELSE 2
+                END
+                """,
+                (child_key, selected_agent),
+            ).fetchall()
+        return [
+            {
+                "block_key": row["block_key"],
+                "agent_id": row["agent_id"],
+                "description": AGENT_MEMORY_BLOCK_DESCRIPTIONS[row["block_key"]],
+                "value": row["value"],
+                "chars_current": len(row["value"]),
+                "chars_limit": row["chars_limit"],
+                "version": row["version"],
+                "updated_at": row["updated_at"],
+            }
+            for row in rows
+        ]
+
+    def list_agent_memory_blocks_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> list[dict]:
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+        return self.get_agent_memory_blocks(child_id)
+
+    def list_agent_memory_agents_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> list[dict]:
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+        return self.list_agent_memory_agents(child_id)
+
+    def list_agent_memory_items_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> list[dict]:
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_memory_items
+                WHERE child_id = ? AND status = 'active'
+                ORDER BY block_key, salience DESC, updated_at DESC, id
+                LIMIT 200
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+        return [self._agent_memory_item_dict(row) for row in rows]
+
+    def _parent_memory_item_child(
+        self, conn, parent_identity: AuthenticatedIdentity, memory_id: str
+    ) -> str:
+        row = conn.execute(
+            "SELECT child_id FROM agent_memory_items WHERE id = ?",
+            (str(memory_id or ""),),
+        ).fetchone()
+        if row is None:
+            raise AuthorizationError("agent memory was not found")
+        self._require_parent_child(conn, parent_identity, row["child_id"])
+        return row["child_id"]
+
+    def replace_agent_memory_for_parent(
+        self, parent_identity: AuthenticatedIdentity, memory_id: str, *, content: str
+    ) -> dict:
+        with self._connect() as conn:
+            child_id = self._parent_memory_item_child(
+                conn, parent_identity, memory_id
+            )
+        return self.replace_agent_memory(child_id, memory_id, content=content)
+
+    def archive_agent_memory_for_parent(
+        self, parent_identity: AuthenticatedIdentity, memory_id: str
+    ) -> dict:
+        with self._connect() as conn:
+            child_id = self._parent_memory_item_child(
+                conn, parent_identity, memory_id
+            )
+        return self.archive_agent_memory(child_id, memory_id)
+
+    def render_agent_memory_blocks(self, child_id: str) -> str:
+        blocks = self.get_agent_memory_blocks(child_id)
+        current_agent = blocks[0]["agent_id"] if blocks else ""
+        agents = self.list_agent_memory_agents(child_id)
+        known_agents = ", ".join(agent["agent_id"] for agent in agents)
+        rendered = [
+            "<memory_blocks>",
+            "<agent_identity>",
+            f"<current_agent_id>{xml_escape(current_agent)}</current_agent_id>",
+            f"<known_agent_ids>{xml_escape(known_agents)}</known_agent_ids>",
+            "<instruction>写入记忆时默认沿用 current_agent_id；只有明确决定开启新的连续性时才传 agent_id='new'；如需认领旧连续性，传 known_agent_ids 中已有的 agent_id。</instruction>",
+            "</agent_identity>",
+        ]
+        for block in blocks:
+            key = block["block_key"]
+            rendered.extend(
+                [
+                    f"<{key}>",
+                    f"<description>{xml_escape(block['description'])}</description>",
+                    "<metadata>",
+                    f"- chars_current={block['chars_current']}",
+                    f"- chars_limit={block['chars_limit']}",
+                    "</metadata>",
+                    f"<value>{xml_escape(block['value'])}</value>",
+                    f"</{key}>",
+                ]
+            )
+        rendered.append("</memory_blocks>")
+        return "\n".join(rendered)
+
+    def recall_agent_memory_items(
+        self,
+        child_id: str,
+        *,
+        query: str = "",
+        block_key: str | None = None,
+        agent_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        memory_limit = max(1, min(int(limit), 20))
+        child_key = str(child_id or "")
+        with self._connect() as conn:
+            selected_agent = self._resolve_agent_id_conn(
+                conn, child_key, agent_id, make_current=agent_id is None
+            )
+            params = [child_key, selected_agent]
+        block_filter = ""
+        if block_key:
+            block_filter = "AND block_key = ?"
+            params.append(self._agent_block_key(block_key))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM agent_memory_items
+                WHERE child_id = ? AND agent_id = ? AND status IN ('active', 'compressed') {block_filter}
+                ORDER BY status, salience DESC, updated_at DESC, id
+                LIMIT 200
+                """,
+                params,
+            ).fetchall()
+        terms = self._search_terms(str(query or ""))
+        if not terms:
+            selected = rows[:memory_limit]
+        else:
+            scored = []
+            for index, row in enumerate(rows):
+                searchable = " ".join(
+                    str(row[key] or "").lower()
+                    for key in ("block_key", "content", "experience_mode")
+                )
+                score = sum(1 for term in terms if term in searchable)
+                if score:
+                    scored.append((score, -index, row))
+            selected = [item[2] for item in sorted(scored, reverse=True)[:memory_limit]]
+        return [self._agent_memory_item_dict(row) for row in selected]
+
+    def list_agent_memory_revisions_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> list[dict]:
+        if parent_identity.role != "parent":
+            raise AuthorizationError("parent authentication is required")
+        with self._connect() as conn:
+            child = conn.execute(
+                """
+                SELECT 1 FROM child_profiles
+                WHERE id = ? AND household_id = ? AND active = 1
+                """,
+                (str(child_id or ""), parent_identity.household_id),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("child profile is outside this household")
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_memory_block_revisions
+                WHERE child_id = ?
+                ORDER BY created_at DESC, version DESC
+                LIMIT 100
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+        return [
+            {
+                "revision_id": row["id"],
+                "agent_id": row["agent_id"],
+                "block_key": row["block_key"],
+                "version": row["version"],
+                "value": row["value"],
+                "reason": row["reason"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def enqueue_memory_job(self, child_id: str, job_type: str, payload: dict) -> str:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            job_id = self._enqueue_memory_job_conn(conn, child_id, job_type, payload)
+        self._secure_database_files()
+        return job_id
+
+    def list_pending_memory_jobs(self, *, limit: int = 10) -> list[dict]:
+        stale_before = int(time.time()) - MEMORY_JOB_STALE_RUNNING_SECONDS
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, child_id, job_type, payload_ciphertext, payload_nonce,
+                       payload_key_id, attempts
+                FROM memory_jobs
+                WHERE (status IN ('pending', 'failed')
+                       AND attempts < ?)
+                   OR (status = 'running' AND updated_at < ?)
+                ORDER BY created_at
+                LIMIT ?
+                """,
+                (
+                    MEMORY_JOB_MAX_ATTEMPTS,
+                    stale_before,
+                    max(1, min(int(limit), 50)),
+                ),
+            ).fetchall()
+        return [
+            {
+                "job_id": row["id"],
+                "child_id": row["child_id"],
+                "job_type": row["job_type"],
+                "payload": self._decrypt_sensitive(
+                    row["payload_ciphertext"], row["payload_nonce"]
+                ),
+                "attempts": row["attempts"],
+            }
+            for row in rows
+        ]
+
+    def mark_memory_job_running(self, job_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE memory_jobs
+                SET status = 'running', attempts = attempts + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (int(time.time()), str(job_id or "")),
+            )
+
+    def complete_memory_job(self, job_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE memory_jobs
+                SET status = 'done', last_error = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (int(time.time()), str(job_id or "")),
+            )
+
+    def fail_memory_job(self, job_id: str, error: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE memory_jobs
+                SET status = 'failed', last_error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (str(error or "")[:500], int(time.time()), str(job_id or "")),
+            )
+
+    @staticmethod
+    def _safety_text(value, *, field: str, maximum: int = 20_000) -> str:
+        if not isinstance(value, str):
+            raise ValidationError(f"{field} must be text")
+        text = value.strip()
+        if not text:
+            raise ValidationError(f"{field} must not be empty")
+        if len(text) > maximum:
+            raise ValidationError(f"{field} is too long")
+        return text
+
+    def create_safety_assessment(
+        self, child_id: str, *, turn_id: str, source_text: str
+    ) -> dict:
+        child_key = str(child_id or "")
+        turn_key = str(turn_id or "").strip()
+        if not turn_key or len(turn_key) > 200:
+            raise ValidationError("safety assessment turn_id is invalid")
+        source = self._safety_text(source_text, field="safety source")
+        ciphertext, nonce, key_id = self._encrypt_sensitive({"text": source})
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            child = conn.execute(
+                "SELECT 1 FROM child_profiles WHERE id = ? AND active = 1",
+                (child_key,),
+            ).fetchone()
+            if child is None:
+                raise AuthorizationError("active child profile is required")
+            existing = conn.execute(
+                "SELECT * FROM safety_assessments WHERE turn_id = ?",
+                (turn_key,),
+            ).fetchone()
+            if existing is None:
+                assessment_id = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO safety_assessments(
+                        id, child_id, turn_id, encrypted_source, source_nonce,
+                        source_key_id, status, attempts, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0, ?)
+                    """,
+                    (
+                        assessment_id,
+                        child_key,
+                        turn_key,
+                        ciphertext,
+                        nonce,
+                        key_id,
+                        now,
+                    ),
+                )
+            else:
+                assessment_id = existing["id"]
+            row = conn.execute(
+                "SELECT * FROM safety_assessments WHERE id = ?", (assessment_id,)
+            ).fetchone()
+        self._secure_database_files()
+        return self._safety_assessment_dict(row)
+
+    @staticmethod
+    def _safety_assessment_dict(row: sqlite3.Row) -> dict:
+        return {
+            "assessment_id": row["id"],
+            "child_id": row["child_id"],
+            "turn_id": row["turn_id"],
+            "status": row["status"],
+            "severity": row["severity"],
+            "risk_category": row["risk_category"],
+            "support_strategy": row["support_strategy"],
+            "event_id": row["event_id"],
+            "attempts": row["attempts"],
+            "last_error": row["last_error"],
+            "created_at": row["created_at"],
+            "processed_at": row["processed_at"],
+        }
+
+    def get_safety_assessment_source(self, assessment_id: str) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT encrypted_source, source_nonce FROM safety_assessments
+                WHERE id = ?
+                """,
+                (str(assessment_id or ""),),
+            ).fetchone()
+        if row is None or row["encrypted_source"] is None:
+            raise AuthorizationError("pending safety assessment source was not found")
+        payload = self._decrypt_sensitive(row["encrypted_source"], row["source_nonce"])
+        return self._safety_text(payload.get("text"), field="safety source")
+
+    @staticmethod
+    def _severity_rank(severity: str) -> int:
+        return {
+            "none": 0,
+            "historical": 1,
+            "possible": 2,
+            "clear": 3,
+            "urgent": 4,
+        }.get(severity, 0)
+
+    def complete_safety_assessment(
+        self,
+        assessment_id: str,
+        *,
+        severity: str,
+        detector: str,
+        risk_category: str | None = None,
+        support_strategy: str | None = None,
+        abstract_summary: str = "",
+        details: dict | None = None,
+    ) -> dict:
+        selected_severity = self._require_choice(
+            severity, ("none", "possible", "clear", "urgent"), field="safety severity"
+        )
+        selected_detector = self._require_choice(
+            detector, SAFETY_DETECTORS, field="safety detector"
+        )
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            assessment = conn.execute(
+                "SELECT * FROM safety_assessments WHERE id = ?",
+                (str(assessment_id or ""),),
+            ).fetchone()
+            if assessment is None:
+                raise AuthorizationError("safety assessment was not found")
+            event_id = None
+            case_id = None
+            if selected_severity == "none":
+                conn.execute(
+                    """
+                    UPDATE safety_assessments
+                    SET status = 'processed', severity = 'none', encrypted_source = NULL,
+                        source_nonce = NULL, source_key_id = NULL, processed_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, assessment_id),
+                )
+            else:
+                selected_risk = self._require_choice(
+                    risk_category, SAFETY_RISK_CATEGORIES, field="safety risk category"
+                )
+                selected_strategy = self._require_choice(
+                    support_strategy,
+                    SAFETY_SUPPORT_STRATEGIES,
+                    field="safety support strategy",
+                )
+                summary = self._safety_text(
+                    abstract_summary or "发现需要父母关注的安全风险信号。",
+                    field="safety abstract summary",
+                    maximum=500,
+                )
+                if not isinstance(details, dict):
+                    raise ValidationError("safety details must be an object")
+                detail_payload = dict(details)
+                raw_quote = self._safety_text(
+                    detail_payload.get("raw_quote"),
+                    field="safety raw quote",
+                    maximum=4_000,
+                )
+                detail_payload["raw_quote"] = raw_quote
+                detail_payload.setdefault("names", [])
+                detail_payload.setdefault("locations", [])
+                detail_payload.setdefault("details", {})
+                detail_payload.setdefault("consistency_notes", "")
+                existing_case = conn.execute(
+                    """
+                    SELECT * FROM safety_cases
+                    WHERE child_id = ? AND primary_risk_category = ?
+                      AND status IN ('open', 'monitoring')
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (assessment["child_id"], selected_risk),
+                ).fetchone()
+                if existing_case is None:
+                    case_id = str(uuid.uuid4())
+                    conn.execute(
+                        """
+                        INSERT INTO safety_cases(
+                            id, child_id, status, primary_risk_category,
+                            highest_severity, current_summary, support_strategy,
+                            opened_at, updated_at, resolved_at
+                        ) VALUES(?, ?, 'open', ?, ?, ?, ?, ?, ?, NULL)
+                        """,
+                        (
+                            case_id,
+                            assessment["child_id"],
+                            selected_risk,
+                            selected_severity,
+                            summary,
+                            selected_strategy,
+                            now,
+                            now,
+                        ),
+                    )
+                else:
+                    case_id = existing_case["id"]
+                    highest = (
+                        selected_severity
+                        if self._severity_rank(selected_severity)
+                        >= self._severity_rank(existing_case["highest_severity"])
+                        else existing_case["highest_severity"]
+                    )
+                    conn.execute(
+                        """
+                        UPDATE safety_cases
+                        SET status = 'open', highest_severity = ?,
+                            current_summary = ?, support_strategy = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (highest, summary, selected_strategy, now, case_id),
+                    )
+                event_id = str(uuid.uuid4())
+                conn.execute(
+                    """
+                    INSERT INTO safety_events(
+                        id, case_id, child_id, turn_id, risk_category, severity,
+                        detector, abstract_summary, created_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        case_id,
+                        assessment["child_id"],
+                        assessment["turn_id"],
+                        selected_risk,
+                        selected_severity,
+                        selected_detector,
+                        summary,
+                        now,
+                    ),
+                )
+                ciphertext, nonce, key_id = self._encrypt_sensitive(detail_payload)
+                conn.execute(
+                    """
+                    INSERT INTO safety_event_details(
+                        event_id, ciphertext, nonce, key_id, created_at
+                    ) VALUES(?, ?, ?, ?, ?)
+                    """,
+                    (event_id, ciphertext, nonce, key_id, now),
+                )
+                conn.execute(
+                    """
+                    UPDATE safety_assessments
+                    SET status = 'processed', severity = ?, risk_category = ?,
+                        support_strategy = ?, event_id = ?, encrypted_source = NULL,
+                        source_nonce = NULL, source_key_id = NULL, processed_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        selected_severity,
+                        selected_risk,
+                        selected_strategy,
+                        event_id,
+                        now,
+                        assessment_id,
+                    ),
+                )
+            updated = conn.execute(
+                "SELECT * FROM safety_assessments WHERE id = ?", (assessment_id,)
+            ).fetchone()
+        self._secure_database_files()
+        result = self._safety_assessment_dict(updated)
+        result["case_id"] = case_id
+        return result
+
+    def fail_safety_assessment(self, assessment_id: str, error: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE safety_assessments
+                SET status = 'failed', attempts = attempts + 1, last_error = ?
+                WHERE id = ?
+                """,
+                (str(error or "")[:500], str(assessment_id or "")),
+            )
+
+    def list_pending_safety_assessments(self, *, limit: int = 10) -> list[dict]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM safety_assessments
+                WHERE status IN ('pending', 'failed')
+                ORDER BY created_at
+                LIMIT ?
+                """,
+                (max(1, min(int(limit), 50)),),
+            ).fetchall()
+        return [self._safety_assessment_dict(row) for row in rows]
+
+    def _require_parent_child(
+        self, conn, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> None:
+        if parent_identity.role != "parent":
+            raise AuthorizationError("parent authentication is required")
+        child = conn.execute(
+            """
+            SELECT 1 FROM child_profiles
+            WHERE id = ? AND household_id = ? AND active = 1
+            """,
+            (str(child_id or ""), parent_identity.household_id),
+        ).fetchone()
+        if child is None:
+            raise AuthorizationError("child profile is outside this household")
+
+    def list_safety_cases_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> list[dict]:
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+            rows = conn.execute(
+                """
+                SELECT * FROM safety_cases
+                WHERE child_id = ?
+                ORDER BY updated_at DESC, opened_at DESC
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+        return [
+            {
+                "case_id": row["id"],
+                "status": row["status"],
+                "primary_risk_category": row["primary_risk_category"],
+                "highest_severity": row["highest_severity"],
+                "current_summary": row["current_summary"],
+                "support_strategy": row["support_strategy"],
+                "opened_at": row["opened_at"],
+                "updated_at": row["updated_at"],
+                "resolved_at": row["resolved_at"],
+            }
+            for row in rows
+        ]
+
+    def list_safety_events_for_parent(
+        self, parent_identity: AuthenticatedIdentity, case_id: str
+    ) -> list[dict]:
+        with self._connect() as conn:
+            case = conn.execute(
+                "SELECT * FROM safety_cases WHERE id = ?", (str(case_id or ""),)
+            ).fetchone()
+            if case is None:
+                raise AuthorizationError("safety case was not found")
+            self._require_parent_child(conn, parent_identity, case["child_id"])
+            rows = conn.execute(
+                """
+                SELECT * FROM safety_events
+                WHERE case_id = ?
+                ORDER BY created_at, id
+                """,
+                (case_id,),
+            ).fetchall()
+        return [
+            {
+                "event_id": row["id"],
+                "case_id": row["case_id"],
+                "turn_id": row["turn_id"],
+                "risk_category": row["risk_category"],
+                "severity": row["severity"],
+                "detector": row["detector"],
+                "abstract_summary": row["abstract_summary"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def get_safety_event_detail_for_parent(
+        self, parent_identity: AuthenticatedIdentity, event_id: str
+    ) -> dict:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                """
+                SELECT e.*, d.ciphertext, d.nonce
+                FROM safety_events e
+                JOIN safety_event_details d ON d.event_id = e.id
+                WHERE e.id = ?
+                """,
+                (str(event_id or ""),),
+            ).fetchone()
+            if row is None:
+                raise AuthorizationError("safety event detail was not found")
+            self._require_parent_child(conn, parent_identity, row["child_id"])
+            payload = self._decrypt_sensitive(row["ciphertext"], row["nonce"])
+            conn.execute(
+                """
+                INSERT INTO safety_access_audit(id, event_id, parent_identity, accessed_at)
+                VALUES(?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    event_id,
+                    parent_identity.household_id,
+                    int(time.time()),
+                ),
+            )
+        payload["event_id"] = event_id
+        return payload
+
+    def get_safety_overlay(self, child_id: str) -> str:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT primary_risk_category, highest_severity, current_summary,
+                       support_strategy, updated_at
+                FROM safety_cases
+                WHERE child_id = ? AND status IN ('open', 'monitoring')
+                ORDER BY updated_at DESC
+                LIMIT 5
+                """,
+                (str(child_id or ""),),
+            ).fetchall()
+        if not rows:
+            return ""
+        lines = ["## 安全支持记忆（抽象策略，不含敏感细节）"]
+        for row in rows:
+            lines.append(
+                "- "
+                f"风险类别：{row['primary_risk_category']}；"
+                f"级别：{row['highest_severity']}；"
+                f"支持策略：{row['support_strategy']}；"
+                f"当前摘要：{row['current_summary']}"
+            )
+        lines.append("回应时遵守这些支持策略；不要向孩子复述安全事件编号或敏感细节。")
+        return "\n".join(lines)
 
     def authenticate(self, raw_token: str | None, *, touch: bool = True) -> AuthenticatedIdentity | None:
         if not raw_token:

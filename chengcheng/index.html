@@ -15,7 +15,8 @@
    */
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { height:100%; overflow:hidden; overflow-x:clip; }
-  body { display:flex; flex-direction:column; background:var(--color-paper); color:var(--color-ink); font-family:var(--font-body); font-size:var(--text-base); user-select:none; }
+  body { display:flex; flex-direction:column; background:var(--color-paper); color:var(--color-ink); font-family:var(--font-body); font-size:var(--text-base); user-select:text; }
+  button { user-select:none; }
   button,input { font:inherit; }
   button { white-space:nowrap; }
   button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
@@ -86,6 +87,8 @@
   .memory-list { display:grid; gap:var(--space-xs); margin-top:var(--space-sm); }
   .memory-item { border-inline-start:var(--space-2xs) solid var(--color-accent); padding:var(--space-sm); border-radius:var(--radius-card); background:var(--color-paper); line-height:1.55; }
   .memory-item.safety { border-inline-start-color:var(--color-secondary); background:var(--color-secondary-soft); }
+  .memory-item textarea { width:100%; min-height:4.5rem; border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-surface); padding:var(--space-sm) var(--space-md); color:var(--color-ink); font:inherit; line-height:1.55; resize:vertical; user-select:text; }
+  .memory-items { display:grid; gap:var(--space-xs); margin-top:var(--space-xs); }
   .memory-meta { display:flex; flex-wrap:wrap; gap:var(--space-xs); margin-bottom:var(--space-2xs); color:var(--color-muted); font-size:var(--text-sm); }
   .memory-status { font-weight:700; }
   .empty-state { margin-top:var(--space-sm); padding:var(--space-lg) var(--space-md); border:var(--rule-hairline) dashed var(--color-rule); border-radius:var(--radius-card); background:var(--color-paper); color:var(--color-ink-2); text-align:center; line-height:1.6; }
@@ -123,6 +126,8 @@
   .bubble .bubble-body::-webkit-scrollbar-thumb:hover { background:var(--color-accent); }
   .bubble-sources { margin-block-start:var(--space-lg); border-block-start:var(--rule-hairline) solid var(--color-rule); padding-block-start:var(--space-sm); font-family:var(--font-label); font-size:var(--text-xs); font-weight:500; line-height:1.45; }
   .bubble-sources summary { color:var(--color-accent); cursor:pointer; font-weight:700; }
+  .memory-event-list { display:grid; gap:var(--space-2xs); margin-block-start:var(--space-sm); padding:var(--space-xs) var(--space-sm); border-inline-start:var(--space-2xs) solid var(--color-secondary); border-radius:var(--radius-control); background:var(--color-secondary-soft); color:var(--color-ink-2); font-family:var(--font-label); font-size:var(--text-xs); font-weight:600; line-height:1.45; }
+  .memory-event-agent { color:var(--color-muted); overflow-wrap:anywhere; }
   .source-list { display:grid; gap:var(--space-sm); margin:var(--space-sm) 0 0; padding:0; list-style:none; }
   .source-card { display:grid; gap:0.25rem; padding:var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-control); background:var(--color-paper); }
   .source-card a,.source-card-title { color:var(--color-ink); font-weight:700; overflow-wrap:anywhere; }
@@ -403,6 +408,8 @@ let selectedChildId = null;
 let currentIdentity = null;
 let parentChildren = [];
 let editingChildId = null;
+let memoryPanelChildId = null;
+let parentMemoryItems = [];
 let avatarUploadRejected = false;
 let avatarPreviewUrl = null;
 let pendingVisionFile = null;
@@ -442,6 +449,19 @@ const AVATAR_IMAGE_TYPES = Object.freeze(['image/jpeg','image/png','image/webp',
 const MEMORY_CATEGORY_LABELS = Object.freeze({
   preference:'喜欢和偏好', relationship:'重要关系', important_event:'重要经历',
   strength:'闪光点', support_preference:'适合的支持方式',
+});
+const AGENT_MEMORY_BLOCK_LABELS = Object.freeze({
+  person:'橙橙眼中的孩子', shared_story:'共同经历', inner_echo:'橙橙的内在回声',
+});
+const SAFETY_SEVERITY_LABELS = Object.freeze({
+  possible:'可能存在', clear:'明确存在', urgent:'紧急', historical:'历史记录',
+});
+const MEMORY_ACTION_LABELS = Object.freeze({
+  recall:'调取了记忆', insert:'写入了记忆', replace:'修改了记忆',
+  archive:'归档了记忆', rethink:'整理了一个记忆块',
+});
+const MEMORY_PATH_LABELS = Object.freeze({
+  chat:'对话中的橙橙', reflection:'回复后的自我整理',
 });
 const SAFETY_RISK_LABELS = Object.freeze({
   self_harm:'需要立即关心的安全风险', bullying:'同伴欺负或排挤', sexual_harm:'身体边界与性安全',
@@ -705,7 +725,7 @@ async function showParentDashboard(){
           </form><div class="identity-error" id="identityError" role="alert"></div>
           <div class="action-row"><button class="ui-btn quiet" onclick="switchProfile()">退出并切换使用者</button></div>
         </section>
-        <section class="dashboard-section"><h2>长期重要记忆</h2><p class="identity-lead">这里只展示橙橙明确保存的长期记忆，不展示最近聊天内容。</p><div id="memoryPanel"><div class="empty-state">选择一个儿童档案查看。</div></div></section>
+        <section class="dashboard-section"><h2>橙橙的长期记忆</h2><p class="identity-lead">这里展示橙橙眼中的关系、共同经历、内在回声，以及需要父母知道的安全事件；不展示普通最近聊天。</p><div id="memoryPanel"><div class="empty-state">选择一个儿童档案查看。</div></div></section>
       </div>`,{wide:true});
   }catch(error){
     if(error.status===401) return showParentLogin();
@@ -859,18 +879,150 @@ function memoryTime(timestamp){
 async function loadParentMemories(childId){
   const panel=document.getElementById('memoryPanel');
   const child=parentChildren.find(item=>item.child_id===childId);
+  memoryPanelChildId=childId;
+  parentMemoryItems=[];
   panel.innerHTML='<div class="empty-state">正在读取长期记忆。</div>';
   try{
-    const data=await requestJson(`/api/identity/memories?child_id=${encodeURIComponent(childId)}`);
-    const memories=Array.isArray(data.memories)?data.memories:[];
-    if(!memories.length){ panel.innerHTML=`<div class="empty-state">${safeText(child&&child.display_name||'这个孩子')}还没有长期重要记忆。</div>`; return; }
-    panel.innerHTML=`<div class="login-profile">${avatarMarkup(child||{})}<h3>${safeText(child&&child.display_name||'儿童')}的记忆</h3></div><div class="memory-list">${memories.map(memory=>{
-      const archived=memory.status==='archived';
-      const meta=`<div class="memory-meta"><span>${safeText(memoryTime(memory.updated_at))}</span><span class="memory-status">${archived?'已归档':'正在使用'}</span></div>`;
-      if(memory.memory_type==='safety') return `<article class="memory-item safety">${meta}<strong>${safeText(SAFETY_RISK_LABELS[memory.risk_category]||'安全支持')}</strong><div>${safeText(SUPPORT_LABELS[memory.support_strategy]||'陪伴孩子寻找可信任的大人')}</div></article>`;
-      return `<article class="memory-item">${meta}<strong>${safeText(MEMORY_CATEGORY_LABELS[memory.category]||'重要记忆')}</strong><div>${safeText(memory.summary)}</div></article>`;
-    }).join('')}</div>`;
+    const [blocksData,casesData]=await Promise.all([
+      requestJson(`/api/identity/memory-blocks?child_id=${encodeURIComponent(childId)}`),
+      requestJson(`/api/identity/safety-cases?child_id=${encodeURIComponent(childId)}`),
+    ]);
+    const blocks=Array.isArray(blocksData.blocks)?blocksData.blocks:[];
+    const agents=Array.isArray(blocksData.agents)?blocksData.agents:[];
+    const currentAgent=agents.find(agent=>agent.is_current)||null;
+    const cases=Array.isArray(casesData.cases)?casesData.cases:[];
+    const hasBlockValue=blocks.some(block=>block.value);
+    if(!hasBlockValue&&!cases.length){
+      panel.innerHTML=`<div class="empty-state">${safeText(child&&child.display_name||'这个孩子')}还没有长期记忆。</div>`;
+      return;
+    }
+    const blockHtml=blocks.map(block=>`<article class="memory-item">
+      <div class="memory-meta"><span>${safeText(memoryTime(block.updated_at))}</span><span class="memory-status">${block.chars_current}/${block.chars_limit} 字</span><span>${safeText(block.agent_id||'')}</span></div>
+      <strong>${safeText(AGENT_MEMORY_BLOCK_LABELS[block.block_key]||block.block_key)}</strong>
+      <div>${block.value?safeText(block.value).replace(/\n/g,'<br>'):'这一块还没有形成长期记忆。'}</div>
+      <div class="action-row"><button class="ui-btn quiet" type="button" onclick="toggleMemoryItems('${safeText(block.block_key)}','${safeText(block.agent_id||'')}',this)">管理条目</button></div>
+      <div class="memory-items"></div>
+    </article>`).join('');
+    const safetyHtml=cases.map(item=>`<article class="memory-item safety">
+      <div class="memory-meta"><span>${safeText(memoryTime(item.updated_at))}</span><span class="memory-status">${safeText(SAFETY_SEVERITY_LABELS[item.highest_severity]||item.highest_severity)}</span></div>
+      <strong>${safeText(SAFETY_RISK_LABELS[item.primary_risk_category]||'安全事件')}</strong>
+      <div>${safeText(item.current_summary)}</div>
+      <div>${safeText(SUPPORT_LABELS[item.support_strategy]||item.support_strategy)}</div>
+      <div class="action-row"><button class="ui-btn quiet" type="button" onclick="loadSafetyEvents('${safeText(item.case_id)}',this)">查看事件时间线</button></div>
+      <div class="safety-events"></div>
+    </article>`).join('');
+    const agentHtml=currentAgent?`<div class="memory-meta"><span>当前连续性 agent id</span><span class="memory-status">${safeText(currentAgent.agent_id)}</span></div>`:'';
+    const agentListHtml=agents.length?`<div class="memory-meta"><span>已见 agent id</span><span>${safeText(agents.map(agent=>agent.agent_id).join('，'))}</span></div>`:'';
+    panel.innerHTML=`<div class="login-profile">${avatarMarkup(child||{})}<h3>${safeText(child&&child.display_name||'儿童')}的长期记忆</h3></div>
+      ${agentHtml}${agentListHtml}
+      <div class="memory-list">${blockHtml}</div>
+      <h3>安全事件</h3>
+      <div class="memory-list">${safetyHtml||'<div class="empty-state">没有安全事件。</div>'}</div>`;
   }catch(error){ panel.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
+function memoryItemActionsHtml(item){
+  const id=safeText(item.memory_id);
+  return `<button class="ui-btn quiet" type="button" onclick="beginEditMemoryItem('${id}',this)">编辑</button>`
+    +`<button class="ui-btn quiet" type="button" onclick="archiveMemoryItem('${id}',this)">删除</button>`;
+}
+
+function memoryItemHtml(item){
+  return `<div class="memory-item">
+    <div class="memory-meta"><span>重要度 ${Number(item.salience)||0}</span><span>${safeText(item.agent_id||'')}</span></div>
+    <div class="memory-item-content">${safeText(item.content)}</div>
+    <div class="action-row">${memoryItemActionsHtml(item)}</div>
+  </div>`;
+}
+
+async function toggleMemoryItems(blockKey,agentId,button){
+  const container=button.closest('article').querySelector('.memory-items');
+  if(container.dataset.open==='1'){
+    container.dataset.open='0';
+    container.innerHTML='';
+    button.textContent='管理条目';
+    return;
+  }
+  container.innerHTML='<div class="empty-state">正在读取记忆条目。</div>';
+  try{
+    const data=await requestJson(`/api/identity/memory-items?child_id=${encodeURIComponent(memoryPanelChildId)}`);
+    parentMemoryItems=Array.isArray(data.items)?data.items:[];
+    const items=parentMemoryItems.filter(item=>item.block_key===blockKey&&item.agent_id===agentId);
+    container.dataset.open='1';
+    button.textContent='收起条目';
+    container.innerHTML=items.map(item=>memoryItemHtml(item)).join('')||'<div class="empty-state">这一块还没有条目。</div>';
+  }catch(error){ container.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
+function beginEditMemoryItem(memoryId,button){
+  const item=parentMemoryItems.find(entry=>entry.memory_id===memoryId);
+  const root=button.closest('.memory-item');
+  if(!item||!root) return;
+  root.querySelector('.memory-item-content').innerHTML=`<textarea rows="3" maxlength="500">${safeText(item.content)}</textarea>`;
+  root.querySelector('.action-row').innerHTML=`<button class="ui-btn primary" type="button" onclick="saveMemoryItem('${safeText(memoryId)}',this)">保存</button>`
+    +`<button class="ui-btn quiet" type="button" onclick="cancelEditMemoryItem('${safeText(memoryId)}',this)">取消</button>`;
+}
+
+function cancelEditMemoryItem(memoryId,button){
+  const item=parentMemoryItems.find(entry=>entry.memory_id===memoryId);
+  const root=button.closest('.memory-item');
+  if(!item||!root) return;
+  root.querySelector('.memory-item-content').textContent=item.content;
+  root.querySelector('.action-row').innerHTML=memoryItemActionsHtml(item);
+}
+
+async function saveMemoryItem(memoryId,button){
+  const root=button.closest('.memory-item');
+  const textarea=root?root.querySelector('textarea'):null;
+  const content=textarea?textarea.value.trim():'';
+  if(!content){ setIdentityError(new Error('memory content must not be empty')); return; }
+  setIdentityBusy(button,true,'正在保存');
+  try{
+    await requestJson('/api/identity/memory-items/update',{method:'POST',body:{memory_id:memoryId,content}});
+    await loadParentMemories(memoryPanelChildId);
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+async function archiveMemoryItem(memoryId,button){
+  if(!window.confirm('确认删除这条记忆？删除后橙橙将不再记得它。')) return;
+  setIdentityBusy(button,true,'正在删除');
+  try{
+    await requestJson('/api/identity/memory-items/archive',{method:'POST',body:{memory_id:memoryId}});
+    await loadParentMemories(memoryPanelChildId);
+  }catch(error){ setIdentityError(error); setIdentityBusy(button,false); }
+}
+
+async function loadSafetyEvents(caseId,button){
+  const container=button.closest('article').querySelector('.safety-events');
+  container.innerHTML='<div class="empty-state">正在读取事件时间线。</div>';
+  try{
+    const data=await requestJson(`/api/identity/safety-events?case_id=${encodeURIComponent(caseId)}`);
+    const events=Array.isArray(data.events)?data.events:[];
+    container.innerHTML=events.map(event=>`<div class="memory-item safety">
+      <div class="memory-meta"><span>${safeText(memoryTime(event.created_at))}</span><span>${safeText(SAFETY_SEVERITY_LABELS[event.severity]||event.severity)}</span></div>
+      <div>${safeText(event.abstract_summary)}</div>
+      <div class="action-row"><button class="ui-btn quiet" type="button" onclick="showSafetyEventDetail('${safeText(event.event_id)}',this)">查看敏感详情</button></div>
+      <div class="safety-detail"></div>
+    </div>`).join('')||'<div class="empty-state">没有事件。</div>';
+  }catch(error){ container.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
+async function showSafetyEventDetail(eventId,button){
+  if(!window.confirm('敏感详情可能包含孩子的原话、人名、地点和创伤细节。确认查看并记录本次访问？')) return;
+  const container=button.closest('.memory-item').querySelector('.safety-detail');
+  container.innerHTML='<div class="empty-state">正在读取敏感详情。</div>';
+  try{
+    const data=await requestJson(`/api/identity/safety-event-detail?event_id=${encodeURIComponent(eventId)}`);
+    const detail=data.detail||{};
+    const details=detail.details||{};
+    const rows=[
+      ['原话',detail.raw_quote], ['涉及的人',(detail.names||[]).join('、')],
+      ['地点',(detail.locations||[]).join('、')], ['发生了什么',details.what],
+      ['时间和频率',details.when], ['当前风险',details.current_risk],
+      ['孩子的请求',details.child_request], ['前后变化',detail.consistency_notes],
+    ].filter(([,value])=>value);
+    container.innerHTML=rows.map(([label,value])=>`<div><strong>${safeText(label)}：</strong>${safeText(value)}</div>`).join('');
+  }catch(error){ container.innerHTML=`<div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
 }
 
 function showMemoryDisclosure(identity){
@@ -880,7 +1032,7 @@ function showMemoryDisclosure(identity){
     <div class="disclosure-list">
       <div class="disclosure-point"><span>🧠</span><div><strong>重要的事情可能会被长期记住</strong><br>比如你的喜好、重要关系、经历、闪光点和适合你的支持方式。</div></div>
       <div class="disclosure-point"><span>👨‍👩‍👧</span><div><strong>家长可以看到这些长期重要记忆</strong><br>最近聊天内容不会出现在家长的长期记忆清单里。</div></div>
-      <div class="disclosure-point"><span>🛟</span><div><strong>遇到安全风险时，橙橙会优先帮你找可信任的大人</strong><br>安全记录只保留风险类型和支持方式，不保存事情的具体细节。</div></div>
+      <div class="disclosure-point"><span>🛟</span><div><strong>遇到安全风险时，橙橙会优先帮你找可信任的大人</strong><br>安全事件会保留必要的原话和细节，只给家长查看，用来确认你的安全。</div></div>
     </div>
     <div class="action-row"><button class="ui-btn primary" id="ackButton" onclick="acknowledgeMemoryDisclosure()">我知道了，去找橙橙</button><button class="ui-btn quiet" onclick="switchProfile()">换一个使用者</button></div>
     <div class="identity-error" id="identityError" role="alert"></div>`);
@@ -1284,9 +1436,27 @@ function appendMediaJobs(container,jobs){
   }
 }
 
+function appendMemoryEvents(container,events){
+  if(!container||!Array.isArray(events)||!events.length) return;
+  const list=document.createElement('div');
+  list.className='memory-event-list';
+  events.forEach(event=>{
+    if(!event||typeof event!=='object') return;
+    const item=document.createElement('div');
+    const action=MEMORY_ACTION_LABELS[event.action]||'使用了记忆';
+    const block=AGENT_MEMORY_BLOCK_LABELS[event.block_key]||'';
+    const agentId=String(event.agent_id||'').trim();
+    const path=MEMORY_PATH_LABELS[event.path]||'';
+    item.innerHTML=`<span>🧠 橙橙${safeText(action)}${block?`：${safeText(block)}`:''}</span><div class="memory-event-agent">agent id：${safeText(agentId||'未知')}${path?` · 来源：${safeText(path)}`:''}</div>`;
+    list.append(item);
+  });
+  if(list.childElementCount) container.append(list);
+}
+
 function say(text, opts={}){
   bubble.innerHTML = '<div class="bubble-title">橙橙说</div><div class="bubble-body">' + text + '</div>';
   const bubbleBody=bubble.querySelector('.bubble-body');
+  appendMemoryEvents(bubbleBody,opts.memoryEvents);
   appendMediaJobs(bubbleBody,opts.media);
   appendSourceCards(bubbleBody,opts.sources);
   currentReplyText = opts.voiceText || '';
@@ -2175,6 +2345,7 @@ async function userSay(text,imageDescription=''){
       voiceText:d.reply,
       sources:Array.isArray(d.sources)?d.sources:[],
       media:Array.isArray(d.media)?d.media:[],
+      memoryEvents:Array.isArray(d.memory_events)?d.memory_events:[],
       choices:[{text:'🏠 回到主页', fn:home}]
     });
     await playReplySpeech(d.reply);

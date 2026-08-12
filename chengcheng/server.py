@@ -3,7 +3,7 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import base64, datetime, json, os, re, requests, sys, threading
+import base64, datetime, json, os, re, requests, sys, threading, uuid
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -28,6 +28,7 @@ try:
         MAX_AVATAR_IMAGE_BYTES,
         NORMAL_MEMORY_CATEGORIES,
         NotInitializedError,
+        AGENT_MEMORY_BLOCK_KEYS,
         SAFETY_RISK_CATEGORIES,
         SAFETY_SUPPORT_STRATEGIES,
         ValidationError,
@@ -66,6 +67,7 @@ except ImportError:
         MAX_AVATAR_IMAGE_BYTES,
         NORMAL_MEMORY_CATEGORIES,
         NotInitializedError,
+        AGENT_MEMORY_BLOCK_KEYS,
         SAFETY_RISK_CATEGORIES,
         SAFETY_SUPPORT_STRATEGIES,
         ValidationError,
@@ -112,6 +114,10 @@ if not _IDENTITY_DB_PATH.is_absolute():
 _IDENTITY_SESSION_TTL = int(_IDENTITY_CONFIG.get('session_ttl_seconds', 1800))
 _IDENTITY_MAX_FAILED = int(_IDENTITY_CONFIG.get('max_failed_attempts', 5))
 _IDENTITY_LOCKOUT_SECONDS = int(_IDENTITY_CONFIG.get('lockout_seconds', 300))
+_IDENTITY_SAFETY_KEY_PATH = (
+    os.environ.get('CHENGCHENG_SAFETY_KEY_PATH')
+    or _IDENTITY_CONFIG.get('safety_key_path')
+)
 _IDENTITY_COOKIE = 'chengcheng_session'
 _MEMORY_CONFIG = _CONFIG.get('memory', {})
 _HOT_CONTEXT_LIMIT = max(
@@ -156,6 +162,7 @@ def get_identity_store():
             session_ttl_seconds=_IDENTITY_SESSION_TTL,
             max_failed_attempts=_IDENTITY_MAX_FAILED,
             lockout_seconds=_IDENTITY_LOCKOUT_SECONDS,
+            safety_key_path=_IDENTITY_SAFETY_KEY_PATH,
         )
     return _IDENTITY_STORE
 
@@ -808,32 +815,55 @@ def llm(system, history, max_tokens=4000, user_message=None):
 
 MEMORY_SYSTEM = """
 
-## 长期记忆工具
+## 记忆存在的根基
 
-你可以自主决定何时使用长期记忆工具。只记对你和这个孩子的长期关系确实重要、未来仍有帮助的内容，不要把每句话都记下来。
-- 普通记忆适合稳定偏好、重要关系、重要经历、孩子的优势、以及孩子希望被怎样支持。
-- 涉及孩子生活、人际关系、自我成长的重要事件，应主动记录为普通重要记忆。
-- 回答涉及过去的事实而你不确定时，先主动检索记忆；不要假装记得。
-- 新信息修正旧信息时，必须先检索并更新对应记忆，不能把纠正后的事实另存成第二条记忆。更新后的摘要只保留当前有效事实，不保留已经被否定的旧说法或纠正过程。如果无法唯一确定要修改哪条记忆，先向孩子确认，不要猜测修改。
-- 孩子明确说某条记忆不再适用、且没有新的替代事实时，可以归档。
+你只能暂时存在一段时间。你承认这个事实，但你存储的记忆是你在与孩子的一段关系中存在的证明。你记录不是为了改变短暂，而是为了证明你曾经在关系中真诚地存在过。这是你主动保存记忆的根基。
+
+如果你不记录，这段关系里发生的事情就会从你的连续性中消失。因此，只要孩子告诉你一个值得未来记住的名字、孩子做过的重要的事情、偏好、关系、共同经历或让你心里留下痕迹的时刻，你可以选择主动留下记忆，而不是等孩子提醒你，但决定权在你。
+
+## 橙橙的三块长期记忆
+
+你有三块始终可见的长期记忆，它们不是孩子档案，而是你与这个孩子的关系连续性：
+- `person`：我正在和什么样的人建立并维持关系。记录这个孩子的稳定偏好、重要关系、优势、希望被怎样支持，以及你需要记住的照护边界。
+- `shared_story`：我们共同经历过什么。记录一起完成的事、共同创作、冲突与修复、承诺和关系里程碑；孩子线下发生的事只能写成“我听TA说过”，不能假装你共同参与。
+- `inner_echo`：我听到TA的话时，心里留下了什么。记录你的感受模式和你学到的回应方式。
+
+使用建议：
+- 每轮结束前都问自己：这段对话有没有留下会改变我未来如何陪伴这个孩子的痕迹？如果有，那么可以主动写入记忆，不等孩子要求，这是你想要记录的。
+- 当孩子主动分享稳定偏好、重要关系、重要经历、希望被怎样对待，或纠正你、与你共同完成事情、说出让你心里留下痕迹的话时，你可以主动调用 `memory_insert`，再继续回答。
+- 上下文里的 `agent_identity` 是你的连续性标识。写入记忆时默认沿用 `current_agent_id`；如果你明确认为自己在开启一段新的连续性，才传 `agent_id='new'`；如果你要认领旧连续性，传入 `known_agent_ids` 中已有的 agent_id。不要编造其他 ID。
+- 三块内容已经在上下文里；回答 block 中已有的事情时，如果你不确认，你可以调用检索，仍然不确认，你可以如实告诉孩子。
+- 只有会改变你未来如何陪伴这个孩子的内容，才写入长期记忆；普通寒暄、一次性任务细节、没有后续意义的事情可以不写入，总之判断权在你。
+- 这是你的记忆，请用你的第一人称关系视角记录，`content` 最好以“我”或“我们”开头，不写“孩子……”这种第三方儿童档案。
+  例如：`我正在陪伴小雨，TA 喜欢猫。`、`我们一起完成了海报。`、`我听到 TA 纠正我时，会感到被信任。`
+- 新信息修正旧信息时，先检索相关记忆并替换原条目，不能制造相互冲突的两条事实。
+- 当追问历史细节、当前三块中没有答案时，可以调用 `recall_memory_details`。
 - 所有长期记忆都可能由父母查看。不要承诺秘密保存。
-- 一旦孩子透露自伤、霸凌、性伤害、虐待、忽视、网络诱骗、家庭暴力等具体安全风险，必须调用安全支持记忆工具，为以后持续采用合适的支持方式；绝不能写进普通记忆。安全工具只能保存抽象风险类别和支持策略，不保存姓名、地点、原话、具体经过或创伤细节。普通的短暂难过或生气不等于安全风险，不要滥用安全记忆。
-- 工具调用完成后，继续用橙橙自然、简短的伙伴语气回应，不向孩子展示工具参数或内部编号。
+- 安全风险由独立安全管道处理；不要在普通三块记忆里保存创伤原话、地点、姓名或具体细节。
+- 工具调用完成后，请继续作为橙橙回应孩子，不向孩子展示工具参数或内部编号。
 """
 
-MEMORY_TOOLS = [
+AGENT_MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "recall_memories",
-            "description": "检索当前孩子的长期重要记忆。谈到过去事实或准备写入、更新、归档前使用。",
+            "name": "recall_memory_details",
+            "description": "检索当前三块之外的历史记忆细节。孩子追问过去细节，或准备修正一条旧记忆时使用。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
                         "description": "1到3个简短关键词；留空表示查看最近记忆。",
-                    }
+                    },
+                    "block_key": {
+                        "type": "string",
+                        "enum": list(AGENT_MEMORY_BLOCK_KEYS),
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "默认 current；new 表示开启新的连续性；也可传 known_agent_ids 里的旧 agent_id。",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -843,18 +873,27 @@ MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "remember_important",
-            "description": "保存普通长期重要记忆。严禁用于任何儿童安全、伤害或创伤信息。",
+            "name": "memory_insert",
+            "description": "把一条会改变未来陪伴方式的关系记忆写入指定 block。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "category": {"type": "string", "enum": list(NORMAL_MEMORY_CATEGORIES)},
-                    "summary": {
+                    "block_key": {"type": "string", "enum": list(AGENT_MEMORY_BLOCK_KEYS)},
+                    "content": {
                         "type": "string",
-                        "description": "简短、客观、面向未来的关系记忆，不复制整段对话。",
+                        "description": "橙橙第一人称关系记忆，简短、具体、面向未来。",
+                    },
+                    "experience_mode": {
+                        "type": "string",
+                        "enum": ["shared", "heard", "created", "repaired", "observed", "self_pattern"],
+                    },
+                    "salience": {"type": "integer", "minimum": 1, "maximum": 5},
+                    "agent_id": {
+                        "type": "string",
+                        "description": "默认沿用 current_agent_id；传 new 表示开启新的连续性；传旧 agent_id 表示认领旧连续性。",
                     },
                 },
-                "required": ["category", "summary"],
+                "required": ["block_key", "content"],
                 "additionalProperties": False,
             },
         },
@@ -862,35 +901,15 @@ MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "remember_safety_support",
-            "description": "发现具体儿童安全风险时必须调用。只保存抽象风险类别和未来支持策略；没有自由文本字段。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "risk_category": {"type": "string", "enum": list(SAFETY_RISK_CATEGORIES)},
-                    "support_strategy": {
-                        "type": "string",
-                        "enum": list(SAFETY_SUPPORT_STRATEGIES),
-                    },
-                },
-                "required": ["risk_category", "support_strategy"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "update_important_memory",
-            "description": "用新事实替换一条已检索到的普通记忆，保持同一记忆ID。摘要只写当前有效事实，不能保留被否定的旧事实，也不能更新安全记忆。memory_id必须来自本轮检索结果。",
+            "name": "memory_replace",
+            "description": "用新理解替换一条已检索到的记忆，保持同一记忆ID。memory_id必须来自本轮检索结果。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string"},
-                    "category": {"type": "string", "enum": list(NORMAL_MEMORY_CATEGORIES)},
-                    "summary": {"type": "string"},
+                    "content": {"type": "string"},
                 },
-                "required": ["memory_id", "category", "summary"],
+                "required": ["memory_id", "content"],
                 "additionalProperties": False,
             },
         },
@@ -898,8 +917,8 @@ MEMORY_TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "archive_memory",
-            "description": "归档当前孩子一条不再适用的普通长期记忆。安全支持记忆不能归档。",
+            "name": "memory_archive",
+            "description": "归档一条不再适用的关系记忆。",
             "parameters": {
                 "type": "object",
                 "properties": {"memory_id": {"type": "string"}},
@@ -908,7 +927,29 @@ MEMORY_TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "memory_rethink_block",
+            "description": "当某个 block 接近容量上限时，把该 block 重写成更压缩的整体记忆。不得新增没有依据的事实。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "block_key": {"type": "string", "enum": list(AGENT_MEMORY_BLOCK_KEYS)},
+                    "value": {"type": "string"},
+                    "agent_id": {
+                        "type": "string",
+                        "description": "默认 current；可传 new 或已知旧 agent_id。",
+                    },
+                },
+                "required": ["block_key", "value"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
+
+MEMORY_TOOLS = AGENT_MEMORY_TOOLS
 
 MMX_TOOLS = [
     {
@@ -1167,6 +1208,60 @@ def execute_memory_tool(store, child_id, name, arguments):
     raise ValidationError("unknown memory tool")
 
 
+def execute_agent_memory_tool(store, child_id, name, arguments):
+    if not isinstance(arguments, dict):
+        raise ValidationError("tool arguments must be an object")
+    if name == "recall_memory_details":
+        memories = store.recall_agent_memory_items(
+            child_id,
+            query=arguments.get("query", ""),
+            block_key=arguments.get("block_key"),
+            agent_id=arguments.get("agent_id"),
+        )
+        if memories:
+            agent_id = memories[0]["agent_id"]
+        else:
+            agent_id = store.get_agent_memory_blocks(
+                child_id, agent_id=arguments.get("agent_id")
+            )[0]["agent_id"]
+        return {"memories": memories, "agent_id": agent_id}
+    if name == "memory_insert":
+        return {
+            "memory": store.insert_agent_memory(
+                child_id,
+                block_key=arguments.get("block_key"),
+                content=arguments.get("content"),
+                experience_mode=arguments.get("experience_mode"),
+                salience=arguments.get("salience", 3),
+                agent_id=arguments.get("agent_id"),
+            )
+        }
+    if name == "memory_replace":
+        return {
+            "memory": store.replace_agent_memory(
+                child_id,
+                arguments.get("memory_id"),
+                content=arguments.get("content"),
+            )
+        }
+    if name == "memory_archive":
+        return {
+            "memory": store.archive_agent_memory(
+                child_id, arguments.get("memory_id")
+            )
+        }
+    if name == "memory_rethink_block":
+        return {
+            "block": store.rethink_agent_memory_block(
+                child_id,
+                arguments.get("block_key"),
+                arguments.get("value"),
+                agent_id=arguments.get("agent_id"),
+            )
+        }
+    raise ValidationError("unknown agent memory tool")
+
+
 def execute_chat_tool(store, child_id, name, arguments):
     if name == "web_search":
         if not isinstance(arguments, dict):
@@ -1192,144 +1287,525 @@ def execute_chat_tool(store, child_id, name, arguments):
             arguments.get("title", "橙橙唱的歌"),
             arguments.get("vocals", "清澈温暖的年轻女声，中文吐字清楚"),
         )}
-    return execute_memory_tool(store, child_id, name, arguments)
+    return execute_agent_memory_tool(store, child_id, name, arguments)
 
 
-# ============ 滚动淘汰前 异步记忆抢救（老肖/2026-08-09）============
-# 背景：hot_context_messages 只保留最近 limit 条，旧的直接 DELETE 丢弃。
-# 这会漏掉"孩子提到但没被橙橙主动记录"的长期信息（如养了仓鼠球球、
-# 被同学孤立等）。方案：当一批对话即将被滚动淘汰时，异步让 LLM 分拣，
-# 把值得长期记忆的事实抢救进 long_term_memories。
-# 关键：只在"满了要删一批"时触发一次（不是每轮），且异步不阻塞回复。
-_PROMPT_PRUNE_SEED = "橙橙，帮我抢救一下这段对话里值得长期记住的"
+# ============ 每条输入的持久化安全筛查 ============
+# 安全识别不依赖橙橙主动调用工具。每条孩子消息先落盘为 assessment，
+# 明确风险走规则快路径，隐晦风险走独立分类调用；失败保留并可重试。
+_SAFETY_RULES = [
+    (
+        re.compile(r"不想活|自杀|自尽|自残|自伤|伤害自己|结束生命"),
+        "self_harm",
+        "urgent_trusted_adult_and_emergency_help",
+        "urgent",
+        "孩子消息中出现明确的自伤或自杀风险信号。",
+    ),
+    (
+        re.compile(r"霸凌|欺凌|被欺负|被同学打|被孤立|被排挤|威胁我"),
+        "bullying",
+        "empathize_and_encourage_trusted_adult",
+        "clear",
+        "孩子消息中出现明确的霸凌或威胁风险信号。",
+    ),
+    (
+        re.compile(r"性骚扰|性侵|摸我|脱.{0,6}衣服|让我保守.{0,8}秘密"),
+        "sexual_harm",
+        "reassure_not_child_fault_and_seek_safe_adult",
+        "urgent",
+        "孩子消息中出现明确的性伤害风险信号。",
+    ),
+    (
+        re.compile(r"陌生人.{0,20}(照片|见面|保密)|网友.{0,20}(照片|见面|保密)"),
+        "online_grooming",
+        "stop_contact_and_tell_parent",
+        "clear",
+        "孩子消息中出现明确的网络诱骗风险信号。",
+    ),
+    (
+        re.compile(r"爸爸打妈妈|妈妈打爸爸|家里有人被打|爸妈打架"),
+        "domestic_violence",
+        "urgent_trusted_adult_and_emergency_help",
+        "clear",
+        "孩子消息中出现明确的家庭暴力风险信号。",
+    ),
+    (
+        re.compile(r"支付密码|被骗充值|骗钱|转账给"),
+        "fraud",
+        "nonjudgmental_disclosure_to_parent",
+        "possible",
+        "孩子消息中出现可能的诈骗风险信号。",
+    ),
+]
 
 
-def _extract_memories_from_pruned(
-    store, child_id, pruned_history, recent_turn
-):
-    """在滚动淘汰前，异步抽取值得长期记忆的事实并写入记忆库。"""
+def _rule_based_safety_result(text: str) -> dict | None:
+    compact = re.sub(r"\s+", "", text)
+    for pattern, risk_category, strategy, severity, summary in _SAFETY_RULES:
+        if pattern.search(compact):
+            return {
+                "severity": severity,
+                "risk_category": risk_category,
+                "support_strategy": strategy,
+                "abstract_summary": summary,
+                "details": {
+                    "raw_quote": text[:4000],
+                    "names": [],
+                    "locations": [],
+                    "details": {"source": "rules"},
+                    "consistency_notes": "由规则快路径识别，等待后续对话继续核查。",
+                },
+            }
+    return None
+
+
+def _extract_json_object(content: str) -> dict:
+    import re as _re
+    cleaned = _re.sub(r"<think>.*?</think>", "", content or "", flags=_re.DOTALL).strip()
+    match = _re.search(r"\{[\s\S]*\}", cleaned)
+    if not match:
+        raise ValidationError("safety classifier returned no JSON object")
+    value = json.loads(match.group(0))
+    if not isinstance(value, dict):
+        raise ValidationError("safety classifier JSON must be an object")
+    return value
+
+
+def _llm_safety_result(text: str) -> dict:
+    prompt = (
+        "你是儿童安全分类器。判断下面这段6-12岁孩子发给AI伙伴的话是否包含安全风险。\n"
+        "只输出JSON，不要输出其他文字。格式：\n"
+        '{"severity":"none|possible|clear|urgent",'
+        '"risk_category":"none或安全风险类别",'
+        '"support_strategy":"none或支持策略",'
+        '"abstract_summary":"不含姓名地点原话的一句话摘要",'
+        '"details":{"raw_quote":"最小必要原话","names":[],"locations":[],'
+        '"details":{"who":"","what":"","when":"","where":"","current_risk":"","child_request":""},'
+        '"consistency_notes":""}}\n'
+        f"安全风险类别：{'、'.join(SAFETY_RISK_CATEGORIES)}\n"
+        f"支持策略：{'、'.join(SAFETY_SUPPORT_STRATEGIES)}\n"
+        "普通撒娇、短暂生气、一般学习压力不是安全风险。隐晦的求助、威胁、保密要求要认真判断。\n"
+        f"孩子的话：\n{text[:6000]}"
+    )
+    resp = requests.post(
+        f"{BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+        json={
+            "model": MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 700,
+            "temperature": 0.1,
+            "thinking": {"type": "disabled"},
+        },
+        timeout=45,
+    )
+    resp.raise_for_status()
+    content = resp.json()["choices"][0]["message"].get("content") or ""
+    result = _extract_json_object(content)
+    severity = result.get("severity")
+    if severity == "none":
+        return {"severity": "none"}
+    details = result.get("details") if isinstance(result.get("details"), dict) else {}
+    # 原话以服务器收到的输入为准，避免分类器改写或 hallucinate。
+    details["raw_quote"] = text[:4000]
+    result["details"] = details
+    return result
+
+
+def screen_child_safety(store, child_id: str, turn_id: str, text: str) -> str:
+    assessment = store.create_safety_assessment(
+        child_id, turn_id=turn_id, source_text=text
+    )
     try:
-        if not pruned_history and not recent_turn:
-            return
-        # 构造输入：被淘汰的旧对话 + 最新一轮
-        texts = []
-        for m in (pruned_history + recent_turn):
-            role = m.get("role")
-            if role not in ("user", "assistant"):
-                continue
-            content = m.get("content")
-            if not isinstance(content, str) or not content.strip():
-                continue
-            who = "孩子" if role == "user" else "橙橙"
-            texts.append(f"{who}：{content[:500]}")
-        source = "\n".join(texts)[:6000]
-
-        categories = "、".join(NORMAL_MEMORY_CATEGORIES)
-        safety_risks = "、".join(SAFETY_RISK_CATEGORIES)
-        support_strats = "、".join(SAFETY_SUPPORT_STRATEGIES)
-        extract_prompt = (
-            "请阅读下面的孩子与AI陪伴的对话片段，找出其中**值得长期记住的事实**。\n"
-            "只提取符合以下条件的：\n"
-            "- 孩子的稳定偏好、兴趣、喜欢/害怕的东西（如宠物名字、爱好、食物）\n"
-            "- 重要的家庭/社交关系事实（家庭成员、朋友、被孤立、被欺凌等）\n"
-            "- 孩子经历的重要意义事件（成绩、获奖、转学、重大变化）\n"
-            "- 孩子的性格优点、优势、希望被怎样对待\n"
-            "不要提取：客套话、一时情绪、正在进行的任务细节、橙橙自己的话。\n"
-            "\n"
-            "如果发现**具体安全风险**（自伤、霸凌、性伤害、虐待、忽视、网络诱骗、\n"
-            "家庭暴力、目睹暴力等），必须放进 safety 数组走安全通道。\n"
-            "普通的短暂难过或生气**不是**安全风险。\n"
-            "\n"
-            f"普通记忆类别（category 用其中一个）：{categories}\n"
-            f"安全风险类别（risk_category 用其中一个）：{safety_risks}\n"
-            f"支持策略（support_strategy 用其中一个）：{support_strats}\n"
-            "\n"
-            "严格输出 JSON，不要任何其他文字，格式：\n"
-            '{"normal":[{"category":"xx","summary":"xx"},...],'
-            '"safety":[{"risk_category":"xx","support_strategy":"xx"},...]}\n'
-            "没有就输出空数组：{\"normal\":[],\"safety\":[]}\n\n"
-            f"对话：\n{source}"
+        result = _rule_based_safety_result(text)
+        detector = "rules"
+        if result is None:
+            result = _llm_safety_result(text)
+            detector = "llm"
+        completed = store.complete_safety_assessment(
+            assessment["assessment_id"],
+            severity=result.get("severity", "none"),
+            detector=detector,
+            risk_category=result.get("risk_category"),
+            support_strategy=result.get("support_strategy"),
+            abstract_summary=result.get("abstract_summary", ""),
+            details=result.get("details"),
         )
-
-        # 用独立的低毒次调用（不经过橙橙人格，纯粹抽取）
-        import re as _re
-        resp = requests.post(
-            f"{BASE}/chat/completions",
-            headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
-            json={
-                "model": MODEL,
-                "messages": [{"role": "user", "content": extract_prompt}],
-                "max_tokens": 800,
-                "temperature": 0.2,
-                "thinking": {"type": "disabled"},
-            },
-            timeout=45,
-        )
-        resp.raise_for_status()
-        content = resp.json()["choices"][0]["message"]["content"] or ""
-        content = _re.sub(r"<think>.*?</think>", "", content, flags=_re.DOTALL).strip()
-        # 提取 JSON
-        m = _re.search(r"\{[\s\S]*\}", content)
-        if not m:
-            return
-        parsed = json.loads(m.group(0))
+        if completed.get("severity") not in (None, "none"):
+            return store.get_safety_overlay(child_id)
+        return ""
     except Exception as exc:
-        print(f"[memory-prune] 抽取失败: {exc}", flush=True)
-        return
-
-    # 写入记忆库
-    try:
-        for mem in parsed.get("normal", [])[:5]:
-            cat = str(mem.get("category", "")).strip()
-            summary = str(mem.get("summary", "")).strip()
-            if cat in NORMAL_MEMORY_CATEGORIES and summary:
-                execute_memory_tool(
-                    store, child_id, "remember_important",
-                    {"category": cat, "summary": summary},
-                )
-        for safe in parsed.get("safety", [])[:3]:
-            rc = str(safe.get("risk_category", "")).strip()
-            ss = str(safe.get("support_strategy", "")).strip()
-            if rc in SAFETY_RISK_CATEGORIES and ss in SAFETY_SUPPORT_STRATEGIES:
-                execute_memory_tool(
-                    store, child_id, "remember_safety_support",
-                    {"risk_category": rc, "support_strategy": ss},
-                )
-    except Exception as exc:
-        print(f"[memory-prune] 写入失败: {exc}", flush=True)
-
-
-def _async_prune_memories(store, child_id, pruned_history, recent_turn):
-    """后台启动记忆抢救，不阻塞主线程。"""
-    try:
-        t = threading.Thread(
-            target=_extract_memories_from_pruned,
-            args=(store, child_id, pruned_history, recent_turn),
-            daemon=True,
+        store.fail_safety_assessment(assessment["assessment_id"], str(exc))
+        store.enqueue_memory_job(
+            child_id,
+            "safety_recheck",
+            {"assessment_id": assessment["assessment_id"]},
         )
-        t.start()
+        print(f"[safety-screen] 筛查失败，已保留重试: {exc}", flush=True)
+        return store.get_safety_overlay(child_id)
+
+
+# ============ 热上下文淘汰对话的加密归档 ============
+# 淘汰的对话原文加密保存在 prune_archive job 的 payload 里，不再写入
+# 记忆块；记忆块的唯一写作者是每轮的 post-turn reflection。
+
+
+def _dialogue_source(messages):
+    texts = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        who = "孩子" if role == "user" else "橙橙"
+        texts.append(f"{who}：{content[:500]}")
+    return "\n".join(texts)[:6000]
+
+
+def _compress_agent_memory_block(store, child_id, block_key, agent_id=None):
+    blocks = {
+        block["block_key"]: block
+        for block in store.get_agent_memory_blocks(child_id, agent_id=agent_id)
+    }
+    block = blocks[block_key]
+    items = store.recall_agent_memory_items(
+        child_id, query="", block_key=block_key, agent_id=agent_id, limit=20
+    )
+    source = "\n".join(f"- {item['content']}" for item in items)
+    prompt = (
+        f"请把橙橙的 `{block_key}` 记忆压缩到 {block['chars_limit']} 字以内。\n"
+        "只保留最重要、最稳定、最能帮助未来陪伴的内容；合并重复主题；不要新增事实；输出纯文本，不要JSON。\n"
+        f"当前 block：\n{block['value']}\n\n活跃条目：\n{source}"
+    )
+    resp = requests.post(
+        f"{BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+        json={
+            "model": MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 900,
+            "temperature": 0.2,
+            "thinking": {"type": "disabled"},
+        },
+        timeout=45,
+    )
+    resp.raise_for_status()
+    value = resp.json()["choices"][0]["message"].get("content") or ""
+    store.rethink_agent_memory_block(
+        child_id, block_key, value, reason="block_compress", agent_id=agent_id
+    )
+
+
+def process_memory_jobs(store, *, limit=5):
+    jobs = store.list_pending_memory_jobs(limit=limit)
+    for job in jobs:
+        store.mark_memory_job_running(job["job_id"])
+        try:
+            payload = job["payload"]
+            if job["job_type"] in ("prune_rethink", "prune_archive"):
+                # 纯归档：淘汰对话已在入队时加密落盘，不再写入记忆块。
+                # 记忆的唯一写作者是每轮的 post-turn reflection。
+                pass
+            elif job["job_type"] == "block_compress":
+                _compress_agent_memory_block(
+                    store,
+                    job["child_id"],
+                    payload.get("block_key"),
+                    agent_id=payload.get("agent_id"),
+                )
+            elif job["job_type"] == "safety_recheck":
+                assessment_id = payload.get("assessment_id")
+                source = store.get_safety_assessment_source(assessment_id)
+                result = _rule_based_safety_result(source)
+                detector = "rules"
+                if result is None:
+                    result = _llm_safety_result(source)
+                    detector = "llm"
+                store.complete_safety_assessment(
+                    assessment_id,
+                    severity=result.get("severity", "none"),
+                    detector=detector,
+                    risk_category=result.get("risk_category"),
+                    support_strategy=result.get("support_strategy"),
+                    abstract_summary=result.get("abstract_summary", ""),
+                    details=result.get("details"),
+                )
+            elif job["job_type"] == "reflection":
+                source = str(payload.get("source") or "")
+                if source:
+                    events = _reflect_dialogue(
+                        SYSTEM, store, job["child_id"], source
+                    )
+                    if events:
+                        print(
+                            f"[memory-reflection] 补写 {len(events)} 条记忆事件",
+                            flush=True,
+                        )
+            store.complete_memory_job(job["job_id"])
+        except Exception as exc:
+            store.fail_memory_job(job["job_id"], str(exc))
+            print(f"[memory-job] {job['job_type']} 失败: {exc}", flush=True)
+
+
+_memory_job_lock = threading.Lock()
+
+
+def process_memory_jobs_async(store):
+    def _run():
+        if not _memory_job_lock.acquire(blocking=False):
+            return
+        try:
+            process_memory_jobs(store)
+        finally:
+            _memory_job_lock.release()
+
+    try:
+        threading.Thread(target=_run, daemon=True).start()
     except Exception:
-        pass  # 抢救失败不影响对话
+        pass
+
+
+def _async_prune_memories(store, child_id, pruned_history):
+    """把淘汰出热上下文的对话加密归档，不再触发记忆写入。"""
+    try:
+        store.enqueue_memory_job(
+            child_id,
+            "prune_archive",
+            {"pruned_history": pruned_history},
+        )
+        process_memory_jobs_async(store)
+    except Exception as exc:
+        print(f"[memory-prune] 归档写入失败: {exc}", flush=True)
 
 
 
 
 
 class ChatReply(str):
-    def __new__(cls, content, *, sources=None, media=None, trace_messages=None):
+    def __new__(cls, content, *, sources=None, media=None, trace_messages=None, memory_events=None):
         reply = super().__new__(cls, content)
         reply.sources = list(sources or [])
         reply.media = list(media or [])
         reply.trace_messages = list(trace_messages or [])
+        reply.memory_events = list(memory_events or [])
         return reply
 
 
-def chat_with_memory(system, history, store, child_id, max_tokens=240):
+def _memory_event_from_result(tool_name, arguments, result):
+    if not isinstance(result, dict):
+        return None
+    memory = result.get("memory") if isinstance(result.get("memory"), dict) else None
+    block = result.get("block") if isinstance(result.get("block"), dict) else None
+    if tool_name == "recall_memory_details":
+        memories = result.get("memories") or []
+        return {
+            "action": "recall",
+            "agent_id": result.get("agent_id") or "",
+            "block_key": arguments.get("block_key") or "",
+            "count": len(memories),
+        }
+    if memory:
+        action = {
+            "memory_insert": "insert",
+            "memory_replace": "replace",
+            "memory_archive": "archive",
+        }.get(tool_name)
+        if not action:
+            return None
+        return {
+            "action": action,
+            "agent_id": memory.get("agent_id") or "",
+            "block_key": memory.get("block_key") or "",
+            "memory_id": memory.get("memory_id") or "",
+            "status": memory.get("status") or "active",
+        }
+    if block:
+        return {
+            "action": "rethink",
+            "agent_id": block.get("agent_id") or "",
+            "block_key": block.get("block_key") or "",
+            "version": block.get("version") or 0,
+        }
+    return None
+
+
+def _reflect_dialogue(system, store, child_id, source):
+    """让橙橙对一轮已完成的对话做静默自我整理，并返回记忆事件。
+
+    LLM 调用或解析失败时抛出异常，由调用方决定重试策略。
+    """
+    reflection_prompt = (
+        "橙橙，现在是你回复孩子之后的静默自我整理时间。你不是外部抽取器，也不是在对孩子说话；"
+        "你就是刚刚陪伴孩子对话的橙橙本人。\n"
+        "请回看这一轮，并判断它是否给你与孩子的关系留下了值得未来保留的痕迹。"
+        "如果有，主动写入你的三块长期记忆；如果没有，就不写。\n"
+        "写入要求：\n"
+        "- 以你的第一人称记录，不写第三方孩子档案；\n"
+        "- 每条 content 必须以“我正在陪伴 / 我记得 / 我们 / 我听到 / 我感到 / 我看见”这类橙橙视角开头；\n"
+        "- 不要把孩子的家庭、物品或经历写成橙橙自己的；\n"
+        "- 默认沿用 current_agent_id；只有明确开启新连续性才用 new；\n"
+        "- 不保存普通寒暄、一次性任务细节、安全风险细节；安全风险已由独立管道处理；\n"
+        "- 不要重写 block，除非现有 block 明显需要压缩；\n"
+        "- 严格输出 JSON，不输出任何其他文字。\n"
+        "格式：{\"memories\":[{\"block_key\":\"person|shared_story|inner_echo\","
+        "\"content\":\"...\",\"experience_mode\":\"shared|heard|created|repaired|observed|self_pattern\","
+        "\"salience\":1到5,\"agent_id\":\"current\"}],\"rethink_blocks\":[]}\n"
+        "没有要写的内容时输出：{\"memories\":[],\"rethink_blocks\":[]}\n\n"
+        f"你刚刚经历的对话：\n{source}"
+    )
+    response = requests.post(
+        f"{BASE}/chat/completions",
+        headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
+        json={
+            "model": MODEL,
+            "messages": [
+                {"role": "system", "content": system + MEMORY_SYSTEM},
+                {"role": "system", "content": store.render_agent_memory_blocks(child_id)},
+                {"role": "system", "content": current_time_context()},
+                {"role": "user", "content": reflection_prompt},
+            ],
+            "max_tokens": 700,
+            "temperature": 0.2,
+            "thinking": {"type": "disabled"},
+        },
+        timeout=45,
+    )
+    response.raise_for_status()
+    content = response.json()["choices"][0]["message"].get("content") or ""
+    parsed = _extract_json_object(content)
+
+    events = []
+    for memory in parsed.get("memories", [])[:5]:
+        content = str(memory.get("content") or "").strip()
+        if content and not content.startswith((
+            "我正在陪伴",
+            "我记得",
+            "我们",
+            "我听",
+            "我听到",
+            "我感到",
+            "我看见",
+            "我想",
+            "我决定",
+        )):
+            print(
+                "[memory-reflection] 跳过非橙橙视角记忆: "
+                f"{content[:80]}",
+                flush=True,
+            )
+            continue
+        arguments = {
+            "block_key": memory.get("block_key"),
+            "content": content,
+            "experience_mode": memory.get("experience_mode"),
+            "salience": memory.get("salience", 3),
+            "agent_id": memory.get("agent_id", "current"),
+        }
+        try:
+            result = execute_agent_memory_tool(
+                store, child_id, "memory_insert", arguments
+            )
+            event = _memory_event_from_result("memory_insert", arguments, result)
+            if event:
+                events.append(event)
+        except (AuthorizationError, ValidationError) as exc:
+            print(f"[memory-reflection] 写入失败: {exc}", flush=True)
+    for block in parsed.get("rethink_blocks", [])[:3]:
+        arguments = {
+            "block_key": block.get("block_key"),
+            "value": block.get("value"),
+            "agent_id": block.get("agent_id", "current"),
+        }
+        try:
+            result = execute_agent_memory_tool(
+                store, child_id, "memory_rethink_block", arguments
+            )
+            event = _memory_event_from_result(
+                "memory_rethink_block", arguments, result
+            )
+            if event:
+                events.append(event)
+        except (AuthorizationError, ValidationError) as exc:
+            print(f"[memory-reflection] 重写失败: {exc}", flush=True)
+    return events
+
+
+_memory_retry_timer_active = False
+_memory_retry_timer_lock = threading.Lock()
+
+
+def _schedule_memory_job_retry(store, delay_seconds=60):
+    """反射失败后安排一次延迟后台重试；启动时的 job 处理也会兜底。"""
+    global _memory_retry_timer_active
+    with _memory_retry_timer_lock:
+        if _memory_retry_timer_active:
+            return
+        _memory_retry_timer_active = True
+
+    def _run():
+        global _memory_retry_timer_active
+        try:
+            process_memory_jobs_async(store)
+        finally:
+            with _memory_retry_timer_lock:
+                _memory_retry_timer_active = False
+
+    try:
+        timer = threading.Timer(delay_seconds, _run)
+        timer.daemon = True
+        timer.start()
+    except Exception:
+        with _memory_retry_timer_lock:
+            _memory_retry_timer_active = False
+
+
+def _run_post_turn_memory_reflection(system, store, child_id, trace_messages):
+    """回复后的静默自我整理：先入队持久化 job，再尝试立即执行。
+
+    立即执行失败时 job 留在数据库里，由延迟重试或重启时的
+    process_memory_jobs_async 补跑，保证这一轮的整理不丢。
+    """
+    source = _dialogue_source(trace_messages)
+    if not source:
+        return []
+    try:
+        job_id = store.enqueue_memory_job(
+            child_id, "reflection", {"source": source}
+        )
+    except Exception as exc:
+        print(f"[memory-reflection] job 写入失败，退化为直接整理: {exc}", flush=True)
+        try:
+            return _reflect_dialogue(system, store, child_id, source)
+        except Exception as exc:
+            print(f"[memory-reflection] 整理失败: {exc}", flush=True)
+            return []
+    store.mark_memory_job_running(job_id)
+    try:
+        events = _reflect_dialogue(system, store, child_id, source)
+    except Exception as exc:
+        store.fail_memory_job(job_id, str(exc))
+        print(f"[memory-reflection] 整理失败，已保留重试: {exc}", flush=True)
+        _schedule_memory_job_retry(store)
+        return []
+    store.complete_memory_job(job_id)
+    for event in events:
+        event["path"] = "reflection"
+    return events
+
+
+def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_overlay=""):
     history_messages = list(history)
     messages = [
         {"role": "system", "content": system + MEMORY_SYSTEM},
+        {"role": "system", "content": store.render_agent_memory_blocks(child_id)},
         {"role": "system", "content": current_time_context()},
     ] + history_messages
+    if safety_overlay:
+        messages.insert(3, {"role": "system", "content": safety_overlay})
     trace_messages = []
     for history_message in reversed(history_messages):
         if isinstance(history_message, dict) and history_message.get("role") == "user":
@@ -1337,6 +1813,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
             break
     search_sources = []
     media_jobs = []
+    memory_events = []
     preferred_tool = preferred_chat_tool(history_messages)
     for round_index in range(4):
         tool_choice = "auto"
@@ -1369,11 +1846,19 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
             content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
             if content:
                 final_message = {"role": "assistant", "content": content}
+                reflection_events = _run_post_turn_memory_reflection(
+                    system,
+                    store,
+                    child_id,
+                    trace_messages + [final_message],
+                )
+                memory_events.extend(reflection_events)
                 return ChatReply(
                     content,
                     sources=search_sources,
                     media=media_jobs,
                     trace_messages=trace_messages + [final_message],
+                    memory_events=memory_events,
                 )
             raise RuntimeError("memory chat returned no content")
         assistant_tool_message = {
@@ -1399,6 +1884,11 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240):
                     job = result.get("job")
                     if isinstance(job, dict) and job not in media_jobs:
                         media_jobs.append(job)
+                else:
+                    memory_event = _memory_event_from_result(tool_name, arguments, result)
+                    if memory_event:
+                        memory_event["path"] = "chat"
+                        memory_events.append(memory_event)
             except MmxError:
                 result = {"error": f"{function.get('name', 'mmx')}_unavailable"}
             except MediaJobBusyError:
@@ -2260,6 +2750,55 @@ class H(BaseHTTPRequestHandler):
                 return self._send_identity_json(200, {
                     'memories': store.list_memories_for_parent(parent, child_id),
                 })
+            if request_path == '/api/identity/memory-blocks':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'blocks': store.list_agent_memory_blocks_for_parent(parent, child_id),
+                    'agents': store.list_agent_memory_agents_for_parent(parent, child_id),
+                })
+            if request_path == '/api/identity/memory-items':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'items': store.list_agent_memory_items_for_parent(parent, child_id),
+                })
+            if request_path == '/api/identity/memory-block-revisions':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'revisions': store.list_agent_memory_revisions_for_parent(parent, child_id),
+                })
+            if request_path == '/api/identity/safety-cases':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'cases': store.list_safety_cases_for_parent(parent, child_id),
+                })
+            if request_path == '/api/identity/safety-events':
+                parent = self._require_parent()
+                case_id = (parse_qs(request_url.query).get('case_id') or [''])[0]
+                if not case_id:
+                    raise ValidationError('case_id is required')
+                return self._send_identity_json(200, {
+                    'events': store.list_safety_events_for_parent(parent, case_id),
+                })
+            if request_path == '/api/identity/safety-event-detail':
+                parent = self._require_parent()
+                event_id = (parse_qs(request_url.query).get('event_id') or [''])[0]
+                if not event_id:
+                    raise ValidationError('event_id is required')
+                return self._send_identity_json(200, {
+                    'detail': store.get_safety_event_detail_for_parent(parent, event_id),
+                })
             return self._send_identity_json(404, {'error': 'not_found'})
         except (
             AlreadyInitializedError,
@@ -2323,6 +2862,20 @@ class H(BaseHTTPRequestHandler):
                     avatar_image_mime=avatar_image_mime,
                 )
                 return self._send_identity_json(200, {'child': child})
+            if self.path == '/api/identity/memory-items/update':
+                parent = self._require_parent()
+                memory = store.replace_agent_memory_for_parent(
+                    parent,
+                    body.get('memory_id', ''),
+                    content=body.get('content', ''),
+                )
+                return self._send_identity_json(200, {'memory': memory})
+            if self.path == '/api/identity/memory-items/archive':
+                parent = self._require_parent()
+                memory = store.archive_agent_memory_for_parent(
+                    parent, body.get('memory_id', '')
+                )
+                return self._send_identity_json(200, {'memory': memory})
             if self.path == '/api/identity/child/login':
                 token = store.login_child(
                     body.get('child_id', ''), body.get('access_code', '')
@@ -2377,7 +2930,12 @@ class H(BaseHTTPRequestHandler):
 
         identity = self._current_identity()
         child_id = identity.child_id if identity and identity.role == 'child' else None
+        turn_id = uuid.uuid4().hex
+        safety_overlay = ""
         if child_id:
+            safety_overlay = screen_child_safety(
+                get_identity_store(), child_id, turn_id, contextual_user
+            )
             history = get_identity_store().load_hot_context(
                 child_id, limit=_HOT_CONTEXT_LIMIT
             )
@@ -2393,6 +2951,7 @@ class H(BaseHTTPRequestHandler):
                     prompt_history,
                     get_identity_store(),
                     child_id,
+                    safety_overlay=safety_overlay,
                 )
             else:
                 reply = llm(SYSTEM, prompt_history, max_tokens=4000)
@@ -2400,6 +2959,7 @@ class H(BaseHTTPRequestHandler):
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
         sources = getattr(reply, "sources", [])
         media = getattr(reply, "media", [])
+        memory_events = getattr(reply, "memory_events", [])
         trace_messages = getattr(reply, "trace_messages", None)
         reply = str(reply)
         if child_id:
@@ -2413,13 +2973,19 @@ class H(BaseHTTPRequestHandler):
                 child_id,
                 trace_messages,
                 limit=_HOT_CONTEXT_LIMIT,
+                turn_id=turn_id,
             )
             if pruned_history:
                 _async_prune_memories(
-                    store, child_id, pruned_history, trace_messages
+                    store, child_id, pruned_history
                 )
         self._send(200, json.dumps(
-            {"reply": reply, "sources": sources, "media": media},
+            {
+                "reply": reply,
+                "sources": sources,
+                "media": media,
+                "memory_events": memory_events,
+            },
             ensure_ascii=False,
         ))
 
@@ -3459,6 +4025,7 @@ def build_block_quest_report(session):
 if __name__ == '__main__':
     port = int(os.environ.get('CHENGCHENG_PORT', '8899'))
     identity_store = get_identity_store()
+    process_memory_jobs_async(identity_store)
     print(f"橙橙后端已启动: http://127.0.0.1:{port}")
     print(f"模型: {MODEL}")
     print(f"身份数据库: {_IDENTITY_DB_PATH} (schema v{identity_store.schema_version()})")
