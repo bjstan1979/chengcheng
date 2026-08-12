@@ -790,7 +790,7 @@ def llm(system, history, max_tokens=4000, user_message=None):
     msgs = [
         {"role": "system", "content": system},
         {"role": "system", "content": current_time_context()},
-    ] + list(history)
+    ] + [_clean_history_message(m) for m in history if _clean_history_message(m)]
     if user_message:
         msgs.append({"role": "user", "content": str(user_message)[:2000]})
     r = requests.post(f"{BASE}/chat/completions",
@@ -1846,8 +1846,22 @@ def _run_post_turn_memory_reflection(system, store, child_id, trace_messages, ch
     return events
 
 
+def _clean_history_message(msg):
+    if not isinstance(msg, dict):
+        return None
+    role = msg.get("role")
+    if role not in ("user", "assistant", "system", "tool"):
+        return None
+    content = msg.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        content = ""
+    return {"role": role, "content": content[:8000]}
+
+
 def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_overlay=""):
-    history_messages = list(history)
+    history_messages = [_clean_history_message(m) for m in history if _clean_history_message(m)]
     messages = [
         {"role": "system", "content": system + MEMORY_SYSTEM},
         {"role": "system", "content": store.render_agent_memory_blocks(child_id)},
@@ -1965,6 +1979,25 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
 HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
 TOKENS_CSS = (_HERE.parent / 'tokens.css').read_text(encoding='utf-8')
 SESSIONS = {}
+_SESSION_MAX_AGE = 3600
+_SESSION_MAX_SIZE = 500
+
+
+def _prune_sessions():
+    """Remove expired or excess sessions to prevent memory leaks."""
+    now = time.time()
+    expired = [sid for sid, sess in SESSIONS.items() if now - sess.get("_updated", 0) > _SESSION_MAX_AGE]
+    for sid in expired:
+        SESSIONS.pop(sid, None)
+    while len(SESSIONS) > _SESSION_MAX_SIZE:
+        oldest = min(SESSIONS, key=lambda sid: SESSIONS[sid].get("_updated", 0))
+        SESSIONS.pop(oldest, None)
+
+
+def _touch_session(sid):
+    SESSIONS[sid]["_updated"] = time.time()
+    if len(SESSIONS) >= _SESSION_MAX_SIZE:
+        _prune_sessions()
 
 
 def _find_cards_in_session(session):
@@ -2727,7 +2760,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send_speech_error(400, 'invalid_json')
             if self.path.startswith('/api/vision/'):
                 return self._send_vision_error(400, 'invalid_image')
-            return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(400, json.dumps({"error": "invalid_request"}))
         if self.path.startswith('/api/identity/'):
             self.handle_identity_post(body)
         elif self.path == '/api/speech/synthesize':
@@ -3280,7 +3313,7 @@ class H(BaseHTTPRequestHandler):
         if qid not in QUESTS:
             return self._send(404, json.dumps({"error":"no such quest"}, ensure_ascii=False))
         q = QUESTS[qid]
-        SESSIONS[sid] = {"quest": qid, "stage": 0, "history": [], "footprints": []}
+        SESSIONS[sid] = {"quest": qid, "stage": 0, "history": [], "footprints": [], "_updated": time.time()}
         try:
             opening = quest_opening(q)
         except Exception:
@@ -3331,7 +3364,7 @@ class H(BaseHTTPRequestHandler):
         if done:
             total = len(stages)
             footprints = SESSIONS[sid].get('footprints', [])
-            SESSIONS[sid] = {}  # 任务结束
+            SESSIONS.pop(sid, None)  # 任务结束
             # 最后给一个收尾+点亮星
             final = llm(SYSTEM + f"\n\n（任务完成了！）请温柔地肯定孩子这次冒险的表现，点出他学会了'{q['goal']}'，并告诉他点亮了一颗'💡数据思维'超能力星。简短、有成就感。", [], max_tokens=180, user_message="请给孩子一个简短的收尾鼓励。")
             # 结构化冒险报告数据
@@ -3348,6 +3381,7 @@ class H(BaseHTTPRequestHandler):
             }, ensure_ascii=False))
         else:
             SESSIONS[sid]['stage'] = next_idx
+        _touch_session(sid)
             nxt = stages[next_idx]
             return self._send(200, json.dumps({
                 "reply": reply, "done": False,
@@ -3668,6 +3702,7 @@ class H(BaseHTTPRequestHandler):
 
         steps = design["steps"]
         step_by_id = {s["step_id"]: s for s in steps}
+        _prune_sessions()
         SESSIONS[sid] = {
             "quest": qid,
             "theme": t,
@@ -3678,6 +3713,7 @@ class H(BaseHTTPRequestHandler):
             "history": [],
             "journey": new_journey(),
             "step_results": {},
+            "_updated": time.time(),
         }
         log_design = {
             "opening": design["opening"],
@@ -3707,6 +3743,7 @@ class H(BaseHTTPRequestHandler):
         session = SESSIONS.get(sid)
         if not session or "steps" not in session:
             return self._send(400, json.dumps({"error":"no active quest"}, ensure_ascii=False))
+        _touch_session(sid)
         steps = session["steps"]
 
         if session.get("step_index", 0) >= len(steps):

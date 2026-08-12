@@ -183,7 +183,7 @@ class IdentityStore:
         session_ttl_seconds: int = 1800,
         max_failed_attempts: int = 5,
         lockout_seconds: int = 300,
-        scrypt_n: int = 2**14,
+        scrypt_n: int = 2**17,
         safety_key_path: str | Path | None = None,
     ):
         self.database_path = Path(database_path).expanduser().resolve()

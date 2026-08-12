@@ -382,7 +382,7 @@ class MediaJobManager:
             for job in self._all_jobs_unlocked():
                 if job.get("status") not in _ACTIVE_STATUSES:
                     continue
-                job["status"] = "failed"
+                job["status"] = "queued"
                 job["updated_at"] = _now_iso()
                 self._write_job_unlocked(job)
 
