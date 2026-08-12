@@ -3381,7 +3381,6 @@ class H(BaseHTTPRequestHandler):
             }, ensure_ascii=False))
         else:
             SESSIONS[sid]['stage'] = next_idx
-        _touch_session(sid)
             nxt = stages[next_idx]
             return self._send(200, json.dumps({
                 "reply": reply, "done": False,
