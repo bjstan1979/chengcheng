@@ -46,15 +46,16 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("家长可以看到这些长期重要记忆", self.html)
         self.assertIn("最近聊天内容不会出现在家长的长期记忆清单里", self.html)
 
-    def test_parent_panel_reads_only_layer_three_endpoint(self):
+    def test_parent_panel_reads_only_agent_memory_and_safety_endpoints(self):
         dashboard = self.html.split("async function showParentDashboard", 1)[1].split(
             "async function imageFilePayload", 1
         )[0]
         memories = self.html.split("async function loadParentMemories", 1)[1].split(
             "function showMemoryDisclosure", 1
         )[0]
-        self.assertIn("长期重要记忆", dashboard)
-        self.assertIn("/api/identity/memories?child_id=", memories)
+        self.assertIn("橙橙的长期记忆", dashboard)
+        self.assertIn("/api/identity/memory-blocks?child_id=", memories)
+        self.assertIn("/api/identity/safety-cases?child_id=", memories)
         self.assertNotIn("hot_context", dashboard + memories)
         self.assertNotIn("/chat", dashboard + memories)
 
@@ -63,8 +64,8 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "喜欢和偏好",
             "同伴欺负或排挤",
             "先共情，再鼓励告诉可信任的大人",
-            "已归档",
-            "正在使用",
+            "归档了记忆",
+            "当前连续性 agent id",
         ):
             self.assertIn(label, self.html)
 
@@ -119,6 +120,19 @@ class FrontendIdentityContractTests(unittest.TestCase):
             "function beginEditChild",
             "remove_avatar_image",
             "不上传时使用备用表情",
+        ):
+            self.assertIn(contract, self.html)
+
+    def test_minor_protection_ui_collects_age_and_shows_daily_usage(self):
+        for contract in (
+            'id="newChildAge"',
+            'min="6" max="12"',
+            "age:Number(document.getElementById('newChildAge').value)",
+            'id="protectionPanel"',
+            "/api/identity/protection?child_id=",
+            "未成年人保护模式",
+            "今日聊天",
+            "今日被拦截",
         ):
             self.assertIn(contract, self.html)
 

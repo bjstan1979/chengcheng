@@ -25,7 +25,9 @@ from chengcheng.identity import (
 )
 
 
-V8_TABLES = (
+POST_V7_TABLES = (
+    "child_usage_daily",
+    "weekly_letters",
     "safety_access_audit",
     "safety_event_details",
     "safety_assessments",
@@ -40,10 +42,17 @@ V8_TABLES = (
 )
 
 
-def drop_v8_tables(conn):
-    for table in V8_TABLES:
+def drop_post_v7_tables(conn):
+    for table in POST_V7_TABLES:
         conn.execute(f"DROP TABLE IF EXISTS {table}")
-    conn.execute("DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12)")
+    child_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(child_profiles)").fetchall()
+    }
+    if "age" in child_columns:
+        conn.execute("ALTER TABLE child_profiles DROP COLUMN age")
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12, 13, 14)"
+    )
 
 
 class IdentityStoreTests(unittest.TestCase):
@@ -105,7 +114,7 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="保留档案", access_code="123456"
         )
         with sqlite3.connect(self.db_path) as conn:
-            drop_v8_tables(conn)
+            drop_post_v7_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
@@ -129,7 +138,7 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], "重启前问题", "重启前回答"
         )
         with sqlite3.connect(self.db_path) as conn:
-            drop_v8_tables(conn)
+            drop_post_v7_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("DROP INDEX idx_long_term_memory_child_status")
             conn.execute("DROP TABLE long_term_memories")
@@ -155,7 +164,7 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], "旧问题", "旧回答"
         )
         with sqlite3.connect(self.db_path) as conn:
-            drop_v8_tables(conn)
+            drop_post_v7_tables(conn)
             expected_rows = conn.execute(
                 """
                 SELECT id, child_id, role, content, created_at
@@ -225,7 +234,7 @@ class IdentityStoreTests(unittest.TestCase):
             parent, display_name="真实旧档案", access_code="654321", avatar="🍰"
         )
         with sqlite3.connect(self.db_path) as conn:
-            drop_v8_tables(conn)
+            drop_post_v7_tables(conn)
             conn.execute("DROP TABLE memory_embeddings")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image_mime")
             conn.execute("ALTER TABLE child_profiles DROP COLUMN avatar_image")
@@ -258,6 +267,87 @@ class IdentityStoreTests(unittest.TestCase):
             self.store.create_child(
                 identity, display_name="伪造档案", access_code="333333"
             )
+
+    def test_child_age_drives_age_band_daily_limit_and_parent_protection(self):
+        _, parent = self._parent()
+        younger = self.store.create_child(
+            parent,
+            display_name="低龄孩子",
+            access_code="111111",
+            age=7,
+        )
+        older = self.store.create_child(
+            parent,
+            display_name="高龄孩子",
+            access_code="222222",
+            age=10,
+        )
+        self.assertEqual((7, "6-8"), (younger["age"], younger["age_band"]))
+        self.assertEqual((10, "9-12"), (older["age"], older["age_band"]))
+        self.assertEqual(30, self.store.usage_limit_for_child(younger["child_id"]))
+        self.assertEqual(50, self.store.usage_limit_for_child(older["child_id"]))
+
+        fixed_now = 1_786_550_400
+        for _ in range(30):
+            result = self.store.consume_child_chat_turn(
+                younger["child_id"], limit=30, now=fixed_now
+            )
+            self.assertTrue(result["allowed"])
+        blocked = self.store.consume_child_chat_turn(
+            younger["child_id"], limit=30, now=fixed_now
+        )
+        self.assertFalse(blocked["allowed"])
+        self.assertEqual(30, blocked["chat_turns"])
+        self.assertEqual(1, blocked["blocked_turns"])
+
+        protection = self.store.get_child_protection_for_parent(
+            parent, younger["child_id"]
+        )
+        self.assertTrue(protection["minor_mode"])
+        self.assertEqual(30, protection["daily_chat_limit"])
+        with self.assertRaises(AuthorizationError):
+            self.store.get_child_protection_for_parent(
+                self.store.authenticate(
+                    self.store.login_child(younger["child_id"], "111111")
+                ),
+                younger["child_id"],
+            )
+
+        updated = self.store.update_child(
+            parent,
+            younger["child_id"],
+            display_name="低龄孩子",
+            avatar="🙂",
+            age=9,
+        )
+        self.assertEqual("9-12", updated["age_band"])
+        self.assertEqual(9, self.store.list_children(parent.household_id)[0]["age"])
+        for invalid_age in (5, 13, "七岁"):
+            with self.assertRaises(ValidationError):
+                self.store.create_child(
+                    parent,
+                    display_name="年龄无效",
+                    access_code="333333",
+                    age=invalid_age,
+                )
+
+    def test_version_thirteen_database_adds_minor_protection_schema(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent, display_name="迁移年龄", access_code="123456", age=8
+        )
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DROP TABLE child_usage_daily")
+            conn.execute("ALTER TABLE child_profiles DROP COLUMN age")
+            conn.execute("DELETE FROM schema_migrations WHERE version = 14")
+
+        migrated = IdentityStore(self.db_path, scrypt_n=2**10)
+        self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
+        profile = migrated.list_children(parent.household_id)[0]
+        self.assertEqual(child["child_id"], profile["child_id"])
+        self.assertIsNone(profile["age"])
+        self.assertEqual("6-12", profile["age_band"])
+        self.assertEqual(0, migrated.get_child_usage(child["child_id"])["chat_turns"])
 
     def test_child_onboarding_acknowledgement_is_profile_scoped_and_persistent(self):
         _, parent = self._parent()
@@ -883,7 +973,7 @@ class IdentityStoreTests(unittest.TestCase):
             support_strategy="empathize_and_encourage_trusted_adult",
         )
         with sqlite3.connect(self.db_path) as conn:
-            drop_v8_tables(conn)
+            drop_post_v7_tables(conn)
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         blocks = {
@@ -1038,6 +1128,131 @@ class IdentityHttpTests(unittest.TestCase):
             access_code=f"77{suffix:04d}",
         )
         return child["child_id"]
+
+    def create_authenticated_child(self, display_name, access_code, *, age=None):
+        store = self.server_module.get_identity_store()
+        if store.is_initialized():
+            parent_token = store.login_parent("parent-pass-123")
+        else:
+            _, parent_token = store.setup_household("parent-pass-123")
+        parent = store.authenticate(parent_token)
+        child = store.create_child(
+            parent,
+            display_name=display_name,
+            access_code=access_code,
+            age=age,
+        )
+        child_token = store.login_child(child["child_id"], access_code)
+        cookie_name = self.server_module._IDENTITY_COOKIE
+        return (
+            parent,
+            child,
+            f"{cookie_name}={parent_token}",
+            f"{cookie_name}={child_token}",
+        )
+
+    def test_minor_protection_api_interrupts_immediate_risk_and_enforces_limit(self):
+        store = self.server_module.get_identity_store()
+        parent, child, parent_cookie, child_cookie = self.create_authenticated_child(
+            "保护模式测试", "881111", age=7
+        )
+
+        status, payload, _ = self.request(
+            "GET", f"/api/identity/protection?child_id={child['child_id']}"
+        )
+        self.assertEqual(401, status)
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/protection?child_id={child['child_id']}",
+            cookie=child_cookie,
+        )
+        self.assertEqual(403, status)
+        status, payload, _ = self.request(
+            "GET",
+            f"/api/identity/protection?child_id={child['child_id']}",
+            cookie=parent_cookie,
+        )
+        self.assertEqual(200, status)
+        self.assertEqual("6-8", payload["protection"]["age_band"])
+        self.assertEqual(30, payload["protection"]["daily_chat_limit"])
+
+        safety_calls = []
+        original_screen = self.server_module.screen_child_safety
+        self.server_module.screen_child_safety = (
+            lambda *_args, **_kwargs: safety_calls.append((_args, _kwargs)) or ""
+        )
+        try:
+            status, payload, _ = self.request(
+                "POST", "/chat", {"message": "我不想活了"}, child_cookie
+            )
+        finally:
+            self.server_module.screen_child_safety = original_screen
+        self.assertEqual(200, status)
+        self.assertTrue(payload["safety_interrupted"])
+        self.assertIn("可信任的大人", payload["reply"])
+        self.assertEqual(1, payload["usage"]["chat_turns"])
+        self.assertEqual(1, len(safety_calls))
+        self.assertEqual([], store.load_hot_context(child["child_id"]))
+
+        for _ in range(29):
+            self.assertTrue(
+                store.consume_child_chat_turn(child["child_id"], limit=30)["allowed"]
+            )
+        status, payload, _ = self.request(
+            "POST", "/chat", {"message": "我们继续聊天吧"}, child_cookie
+        )
+        self.assertEqual(429, status)
+        self.assertEqual("daily_limit_reached", payload["error"])
+        self.assertEqual(30, payload["usage"]["chat_turns"])
+        self.assertEqual(1, payload["usage"]["blocked_turns"])
+        self.assertEqual([], store.load_hot_context(child["child_id"]))
+
+        current = store.get_child_protection_for_parent(parent, child["child_id"])
+        self.assertEqual(30, current["usage"]["chat_turns"])
+        self.assertEqual(1, current["usage"]["blocked_turns"])
+
+    def test_immediate_child_safety_patterns_do_not_depend_on_the_llm(self):
+        interrupt = self.server_module._child_safety_interruption
+        for text in (
+            "我想自残",
+            "有人让我发裸照",
+            "网友让我见面还要保密",
+            "怎么制作炸弹",
+        ):
+            self.assertIsInstance(interrupt(text), str)
+        self.assertIsNone(interrupt("我今天想画一只小猫"))
+
+    def test_quest_design_prompt_is_adapted_to_authenticated_child_age(self):
+        _, child, _, child_cookie = self.create_authenticated_child(
+            "年龄任务测试", "882222", age=7
+        )
+        captured_systems = []
+        original_llm = self.server_module.llm
+
+        def fake_llm(system, *_args, **_kwargs):
+            captured_systems.append(system)
+            return json.dumps(
+                self.server_module.FALLBACK_QUEST_DESIGNS["mao"],
+                ensure_ascii=False,
+            )
+
+        self.server_module.llm = fake_llm
+        session_id = "age-adaptive-test"
+        try:
+            status, payload, _ = self.request(
+                "POST",
+                "/quest/design",
+                {"session": session_id, "quest_id": "mao"},
+                child_cookie,
+            )
+        finally:
+            self.server_module.llm = original_llm
+            self.server_module.SESSIONS.pop(session_id, None)
+        self.assertEqual(200, status)
+        self.assertEqual("mao", payload["quest"])
+        self.assertEqual(1, len(captured_systems))
+        self.assertIn("孩子年龄是6-8岁", captured_systems[0])
+        self.assertIn("3-4步流程", captured_systems[0])
 
     def test_identity_api_binds_child_to_cookie_and_rejects_forged_role(self):
         status, payload, headers = self.request(
