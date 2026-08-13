@@ -20,6 +20,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 SCHEMA_VERSION = 14
+SCRYPT_MAXMEM_BYTES = 256 * 1024 * 1024
+SCRYPT_LEGACY_N = 2**14
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -1265,22 +1267,32 @@ class IdentityStore:
             raise ValidationError(f"{field} contains control characters")
         return text
 
-    def _hash_secret(self, secret: str, salt: bytes) -> bytes:
+    def _hash_secret(
+        self, secret: str, salt: bytes, *, scrypt_n: int | None = None
+    ) -> bytes:
         return hashlib.scrypt(
             secret.encode("utf-8"),
             salt=salt,
-            n=self.scrypt_n,
+            n=self.scrypt_n if scrypt_n is None else int(scrypt_n),
             r=8,
             p=1,
             dklen=32,
+            maxmem=SCRYPT_MAXMEM_BYTES,
         )
 
     def _new_secret_hash(self, secret: str) -> tuple[bytes, bytes]:
         salt = secrets.token_bytes(16)
         return self._hash_secret(secret, salt), salt
 
-    def _matches_secret(self, secret: str, expected: bytes, salt: bytes) -> bool:
-        candidate = self._hash_secret(secret, salt)
+    def _matches_secret(
+        self,
+        secret: str,
+        expected: bytes,
+        salt: bytes,
+        *,
+        scrypt_n: int | None = None,
+    ) -> bool:
+        candidate = self._hash_secret(secret, salt, scrypt_n=scrypt_n)
         return hmac.compare_digest(candidate, bytes(expected))
 
     @staticmethod
@@ -1372,7 +1384,30 @@ class IdentityStore:
             raise LockedError(locked_until - now)
 
         failed_attempts = 0 if locked_until else int(row["failed_attempts"] or 0)
-        if self._matches_secret(supplied, row[hash_column], row[salt_column]):
+        matched_current = self._matches_secret(
+            supplied, row[hash_column], row[salt_column]
+        )
+        matched_legacy = False
+        if not matched_current and self.scrypt_n > SCRYPT_LEGACY_N:
+            matched_legacy = self._matches_secret(
+                supplied,
+                row[hash_column],
+                row[salt_column],
+                scrypt_n=SCRYPT_LEGACY_N,
+            )
+        if matched_current or matched_legacy:
+            if matched_legacy:
+                upgraded_hash, upgraded_salt = self._new_secret_hash(supplied)
+                conn.execute(
+                    f"""
+                    UPDATE {table}
+                    SET {hash_column} = ?, {salt_column} = ?, failed_attempts = 0,
+                        locked_until = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (upgraded_hash, upgraded_salt, now, row["id"]),
+                )
+                return
             conn.execute(
                 f"UPDATE {table} SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = ?",
                 (now, row["id"]),

@@ -21,6 +21,8 @@ from chengcheng.identity import (
     MAX_AVATAR_IMAGE_BYTES,
     AGENT_MEMORY_BLOCK_LIMITS,
     SCHEMA_VERSION,
+    SCRYPT_LEGACY_N,
+    SCRYPT_MAXMEM_BYTES,
     ValidationError,
 )
 
@@ -107,6 +109,66 @@ class IdentityStoreTests(unittest.TestCase):
         self.assertNotIn(b"012345", raw_database)
         self.assertNotIn(token.encode(), raw_database)
         self.assertNotIn(child_token.encode(), raw_database)
+
+    def test_default_scrypt_strength_has_an_explicit_openssl_memory_budget(self):
+        default_db = Path(self.tempdir.name) / "default-scrypt.db"
+        store = IdentityStore(default_db)
+        self.assertEqual(2**17, store.scrypt_n)
+        self.assertEqual(256 * 1024 * 1024, SCRYPT_MAXMEM_BYTES)
+
+        _, parent_token = store.setup_household("default-scrypt-parent")
+        parent = store.authenticate(parent_token)
+        child = store.create_child(
+            parent,
+            display_name="默认强度",
+            access_code="123456",
+        )
+        child_token = store.login_child(child["child_id"], "123456")
+        self.assertEqual(child["child_id"], store.authenticate(child_token).child_id)
+
+    def test_legacy_scrypt_credentials_upgrade_after_successful_login(self):
+        legacy_db = Path(self.tempdir.name) / "legacy-scrypt.db"
+        legacy = IdentityStore(legacy_db, scrypt_n=SCRYPT_LEGACY_N)
+        _, parent_token = legacy.setup_household("legacy-parent-pass")
+        parent = legacy.authenticate(parent_token)
+        child = legacy.create_child(
+            parent,
+            display_name="旧密码档案",
+            access_code="654321",
+        )
+        with legacy._connect() as conn:
+            parent_before = conn.execute(
+                "SELECT parent_password_hash, parent_password_salt FROM households"
+            ).fetchone()
+            child_before = conn.execute(
+                "SELECT access_code_hash, access_code_salt FROM child_profiles WHERE id = ?",
+                (child["child_id"],),
+            ).fetchone()
+
+        upgraded = IdentityStore(legacy_db)
+        with self.assertRaises(AuthenticationError):
+            upgraded.login_parent("wrong-legacy-pass")
+        upgraded.login_parent("legacy-parent-pass")
+        upgraded.login_child(child["child_id"], "654321")
+
+        with upgraded._connect() as conn:
+            parent_after = conn.execute(
+                "SELECT parent_password_hash, parent_password_salt, failed_attempts FROM households"
+            ).fetchone()
+            child_after = conn.execute(
+                "SELECT access_code_hash, access_code_salt, failed_attempts FROM child_profiles WHERE id = ?",
+                (child["child_id"],),
+            ).fetchone()
+        self.assertNotEqual(bytes(parent_before[0]), bytes(parent_after[0]))
+        self.assertNotEqual(bytes(parent_before[1]), bytes(parent_after[1]))
+        self.assertEqual(0, parent_after[2])
+        self.assertNotEqual(bytes(child_before[0]), bytes(child_after[0]))
+        self.assertNotEqual(bytes(child_before[1]), bytes(child_after[1]))
+        self.assertEqual(0, child_after[2])
+
+        # Once upgraded, both accounts continue to authenticate at the current strength.
+        upgraded.login_parent("legacy-parent-pass")
+        upgraded.login_child(child["child_id"], "654321")
 
     def test_version_one_database_migrates_without_losing_identity_rows(self):
         _, parent = self._parent()
