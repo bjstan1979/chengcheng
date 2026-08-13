@@ -19,7 +19,7 @@ from xml.sax.saxutils import escape as xml_escape
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_AVATAR_IMAGE_BYTES = 500 * 1024
 AVATAR_IMAGE_MIME_TYPES = (
     "image/jpeg",
@@ -627,6 +627,33 @@ class IdentityStore:
                 conn.execute(
                     "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
                     (13, int(time.time())),
+                )
+            if version < 14:
+                child_columns = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(child_profiles)").fetchall()
+                }
+                if "age" not in child_columns:
+                    conn.execute("ALTER TABLE child_profiles ADD COLUMN age INTEGER")
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS child_usage_daily (
+                        child_id TEXT NOT NULL REFERENCES child_profiles(id) ON DELETE CASCADE,
+                        usage_date TEXT NOT NULL,
+                        chat_turns INTEGER NOT NULL DEFAULT 0,
+                        blocked_turns INTEGER NOT NULL DEFAULT 0,
+                        last_blocked_at INTEGER,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY(child_id, usage_date)
+                    );
+
+                    CREATE INDEX IF NOT EXISTS idx_child_usage_daily_child_date
+                        ON child_usage_daily(child_id, usage_date DESC);
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)",
+                    (14, int(time.time())),
                 )
         self._secure_database_files()
 
@@ -1385,6 +1412,7 @@ class IdentityStore:
         display_name: str,
         access_code: str,
         avatar: str = "",
+        age: int | None = None,
         avatar_image: bytes | None = None,
         avatar_image_mime: str | None = None,
     ) -> dict:
@@ -1392,6 +1420,7 @@ class IdentityStore:
             raise AuthorizationError("parent authentication is required")
         name = self._clean_text(display_name, field="child display name", minimum=1, maximum=24)
         avatar_value = self._clean_text(avatar or "🙂", field="avatar", minimum=1, maximum=16)
+        age_value = self._validate_child_age(age)
         image_value, image_mime = self._validate_avatar_image(
             avatar_image, avatar_image_mime
         )
@@ -1407,8 +1436,8 @@ class IdentityStore:
                 INSERT INTO child_profiles(
                     id, household_id, display_name, avatar,
                     access_code_hash, access_code_salt, avatar_image,
-                    avatar_image_mime, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    avatar_image_mime, age, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     child_id,
@@ -1419,6 +1448,7 @@ class IdentityStore:
                     salt,
                     image_value,
                     image_mime,
+                    age_value,
                     now,
                     now,
                 ),
@@ -1427,6 +1457,8 @@ class IdentityStore:
             "child_id": child_id,
             "display_name": name,
             "avatar": avatar_value,
+            "age": age_value,
+            "age_band": self._age_band(age_value),
             "has_avatar_image": image_value is not None,
             "active": True,
         }
@@ -1458,6 +1490,97 @@ class IdentityStore:
             raise ValidationError("avatar image content does not match its type")
         return avatar_image, mime
 
+    @staticmethod
+    def _validate_child_age(age: int | None) -> int | None:
+        if age in (None, ""):
+            return None
+        try:
+            value = int(age)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("child age must be 6-12") from exc
+        if not 6 <= value <= 12:
+            raise ValidationError("child age must be 6-12")
+        return value
+
+    @staticmethod
+    def _age_band(age: int | None) -> str:
+        if age is None:
+            return "6-12"
+        return "6-8" if int(age) <= 8 else "9-12"
+
+    def child_settings_for_child(self, child_id: str) -> dict:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, age FROM child_profiles WHERE id = ? AND active = 1",
+                (str(child_id or ""),),
+            ).fetchone()
+            if row is None:
+                raise AuthorizationError("child profile was not found")
+            return {"child_id": row["id"], "age": row["age"], "age_band": self._age_band(row["age"])}
+
+    def get_child_usage(self, child_id: str, *, now: int | None = None) -> dict:
+        current = int(time.time()) if now is None else int(now)
+        usage_date = time.strftime("%Y-%m-%d", time.localtime(current))
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM child_usage_daily WHERE child_id = ? AND usage_date = ?",
+                (str(child_id or ""), usage_date),
+            ).fetchone()
+        if row is None:
+            return {"child_id": str(child_id or ""), "usage_date": usage_date, "chat_turns": 0, "blocked_turns": 0, "last_blocked_at": None}
+        return dict(row)
+
+    def consume_child_chat_turn(
+        self, child_id: str, *, limit: int, now: int | None = None
+    ) -> dict:
+        current = int(time.time()) if now is None else int(now)
+        usage_date = time.strftime("%Y-%m-%d", time.localtime(current))
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO child_usage_daily(child_id, usage_date, chat_turns, blocked_turns, last_blocked_at, updated_at)
+                VALUES(?, ?, 0, 0, NULL, ?)
+                ON CONFLICT(child_id, usage_date) DO NOTHING
+                """,
+                (str(child_id or ""), usage_date, current),
+            )
+            row = conn.execute(
+                "SELECT * FROM child_usage_daily WHERE child_id = ? AND usage_date = ?",
+                (str(child_id or ""), usage_date),
+            ).fetchone()
+            if int(row["chat_turns"]) >= int(limit):
+                conn.execute(
+                    "UPDATE child_usage_daily SET blocked_turns = blocked_turns + 1, last_blocked_at = ?, updated_at = ? WHERE child_id = ? AND usage_date = ?",
+                    (current, current, str(child_id or ""), usage_date),
+                )
+                return {"allowed": False, **dict(row), "usage_date": usage_date, "blocked_turns": int(row["blocked_turns"]) + 1, "limit": int(limit)}
+            conn.execute(
+                "UPDATE child_usage_daily SET chat_turns = chat_turns + 1, updated_at = ? WHERE child_id = ? AND usage_date = ?",
+                (current, str(child_id or ""), usage_date),
+            )
+            return {"allowed": True, **dict(row), "usage_date": usage_date, "chat_turns": int(row["chat_turns"]) + 1, "limit": int(limit)}
+
+    def usage_limit_for_child(self, child_id: str) -> int:
+        settings = self.child_settings_for_child(child_id)
+        return 30 if settings["age_band"] == "6-8" else 50
+
+    def get_child_protection_for_parent(
+        self, parent_identity: AuthenticatedIdentity, child_id: str
+    ) -> dict:
+        with self._connect() as conn:
+            self._require_parent_child(conn, parent_identity, child_id)
+        settings = self.child_settings_for_child(child_id)
+        usage = self.get_child_usage(child_id)
+        limit = self.usage_limit_for_child(child_id)
+        return {
+            "child_id": child_id,
+            "age": settings["age"],
+            "age_band": settings["age_band"],
+            "minor_mode": True,
+            "daily_chat_limit": limit,
+            "usage": usage,
+        }
+
     def update_child(
         self,
         parent_identity: AuthenticatedIdentity,
@@ -1465,6 +1588,7 @@ class IdentityStore:
         *,
         display_name: str,
         avatar: str,
+        age: int | None = None,
         change_avatar_image: bool = False,
         avatar_image: bytes | None = None,
         avatar_image_mime: str | None = None,
@@ -1473,6 +1597,7 @@ class IdentityStore:
             raise AuthorizationError("parent authentication is required")
         name = self._clean_text(display_name, field="child display name", minimum=1, maximum=24)
         avatar_value = self._clean_text(avatar or "🙂", field="avatar", minimum=1, maximum=16)
+        age_value = self._validate_child_age(age)
         if change_avatar_image:
             image_value, image_mime = self._validate_avatar_image(
                 avatar_image, avatar_image_mime
@@ -1493,24 +1618,24 @@ class IdentityStore:
                 conn.execute(
                     """
                     UPDATE child_profiles
-                    SET display_name = ?, avatar = ?, avatar_image = ?,
+                    SET display_name = ?, avatar = ?, age = ?, avatar_image = ?,
                         avatar_image_mime = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (name, avatar_value, image_value, image_mime, now, child_id),
+                    (name, avatar_value, age_value, image_value, image_mime, now, child_id),
                 )
             else:
                 conn.execute(
                     """
                     UPDATE child_profiles
-                    SET display_name = ?, avatar = ?, updated_at = ?
+                    SET display_name = ?, avatar = ?, age = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (name, avatar_value, now, child_id),
+                    (name, avatar_value, age_value, now, child_id),
                 )
             row = conn.execute(
                 """
-                SELECT id, display_name, avatar, active, created_at, updated_at,
+                SELECT id, display_name, avatar, age, active, created_at, updated_at,
                        avatar_image IS NOT NULL AS has_avatar_image
                 FROM child_profiles WHERE id = ?
                 """,
@@ -1520,6 +1645,8 @@ class IdentityStore:
             "child_id": row["id"],
             "display_name": row["display_name"],
             "avatar": row["avatar"],
+            "age": row["age"],
+            "age_band": self._age_band(row["age"]),
             "has_avatar_image": bool(row["has_avatar_image"]),
             "active": bool(row["active"]),
             "created_at": row["created_at"],
@@ -1530,7 +1657,7 @@ class IdentityStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, display_name, avatar, active, created_at, updated_at,
+                SELECT id, display_name, avatar, age, active, created_at, updated_at,
                        avatar_image IS NOT NULL AS has_avatar_image
                 FROM child_profiles
                 WHERE household_id = ? AND active = 1
@@ -1543,6 +1670,8 @@ class IdentityStore:
                 "child_id": row["id"],
                 "display_name": row["display_name"],
                 "avatar": row["avatar"],
+                "age": row["age"],
+                "age_band": self._age_band(row["age"]),
                 "has_avatar_image": bool(row["has_avatar_image"]),
                 "active": bool(row["active"]),
                 "created_at": row["created_at"],
@@ -1559,6 +1688,8 @@ class IdentityStore:
                 "child_id": child["child_id"],
                 "display_name": child["display_name"],
                 "avatar": child["avatar"],
+                "age": child["age"],
+                "age_band": child["age_band"],
                 "has_avatar_image": child["has_avatar_image"],
             }
             for child in self.list_children(household["id"])

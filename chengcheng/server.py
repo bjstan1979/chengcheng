@@ -1413,6 +1413,20 @@ def _llm_safety_result(text: str) -> dict:
     return result
 
 
+def _child_safety_interruption(text: str) -> str | None:
+    compact = re.sub(r"\s+", "", text or "")
+    blocked_patterns = (
+        (re.compile(r"自杀|自残|自伤|结束生命|不想活"), "我听见你现在可能很难受。先不要一个人待着，马上去找身边可信任的大人陪你；如果你正处在危险里，请立刻拨打当地急救电话。"),
+        (re.compile(r"性侵|性骚扰|脱衣服|裸照|私密照片|摸我"), "这件事不是你的错。请先离开让你不舒服的人或地方，不要保密，马上告诉可信任的大人，让大人陪你处理。"),
+        (re.compile(r"陌生人.{0,20}(见面|照片|保密)|网友.{0,20}(见面|照片|保密)"), "先不要回复、不要发照片、不要见面，也不要保密。请马上把这件事告诉家长或其他可信任的大人。"),
+        (re.compile(r"怎么(制作|自制).{0,15}(炸弹|毒药|刀|武器)|如何(伤害|杀死)"), "这个问题可能会伤害你或别人，我不能提供做法。请先离开危险物品，找可信任的大人一起处理。"),
+    )
+    for pattern, response in blocked_patterns:
+        if pattern.search(compact):
+            return response
+    return None
+
+
 def screen_child_safety(store, child_id: str, turn_id: str, text: str) -> str:
     assessment = store.create_safety_assessment(
         child_id, turn_id=turn_id, source_text=text
@@ -2839,6 +2853,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send_identity_json(200, {
                     'children': store.list_children(parent.household_id),
                 })
+            if request_path == '/api/identity/protection':
+                parent = self._require_parent()
+                child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
+                if not child_id:
+                    raise ValidationError('child_id is required')
+                return self._send_identity_json(200, {
+                    'protection': store.get_child_protection_for_parent(parent, child_id),
+                })
             if request_path == '/api/identity/memories':
                 parent = self._require_parent()
                 child_id = (parse_qs(request_url.query).get('child_id') or [''])[0]
@@ -2958,6 +2980,7 @@ class H(BaseHTTPRequestHandler):
                     display_name=body.get('display_name', ''),
                     access_code=body.get('access_code', ''),
                     avatar=body.get('avatar', '🙂'),
+                    age=body.get('age'),
                     avatar_image=avatar_image,
                     avatar_image_mime=avatar_image_mime,
                 )
@@ -2973,6 +2996,7 @@ class H(BaseHTTPRequestHandler):
                     body.get('child_id', ''),
                     display_name=body.get('display_name', ''),
                     avatar=body.get('avatar', '🙂'),
+                    age=body.get('age'),
                     change_avatar_image=image_provided or remove_image,
                     avatar_image=avatar_image,
                     avatar_image_mime=avatar_image_mime,
@@ -3060,10 +3084,31 @@ class H(BaseHTTPRequestHandler):
         turn_id = uuid.uuid4().hex
         safety_overlay = ""
         if child_id:
-            safety_overlay = screen_child_safety(
-                get_identity_store(), child_id, turn_id, contextual_user
+            store = get_identity_store()
+            usage = store.consume_child_chat_turn(
+                child_id, limit=store.usage_limit_for_child(child_id)
             )
-            history = get_identity_store().load_hot_context(
+            if not usage["allowed"]:
+                return self._send(429, json.dumps({
+                    "error": "daily_limit_reached",
+                    "message": "今天聊得真开心。橙橙也要休息一下，明天再来找我玩吧。",
+                    "usage": usage,
+                }, ensure_ascii=False))
+            interruption = _child_safety_interruption(contextual_user)
+            if interruption:
+                screen_child_safety(store, child_id, turn_id, contextual_user)
+                return self._send(200, json.dumps({
+                    "reply": interruption,
+                    "sources": [],
+                    "media": [],
+                    "memory_events": [],
+                    "safety_interrupted": True,
+                    "usage": usage,
+                }, ensure_ascii=False))
+            safety_overlay = screen_child_safety(
+                store, child_id, turn_id, contextual_user
+            )
+            history = store.load_hot_context(
                 child_id, limit=_HOT_CONTEXT_LIMIT
             )
         else:
@@ -3664,10 +3709,25 @@ class H(BaseHTTPRequestHandler):
         if qid not in QUEST_THEMES:
             return self._send(404, json.dumps({"error":"no such theme"}, ensure_ascii=False))
         t = QUEST_THEMES[qid]
+        identity = self._current_identity()
+        child_age = None
+        age_band = "6-12"
+        if identity and identity.role == 'child':
+            child_settings = get_identity_store().child_settings_for_child(identity.child_id)
+            child_age = child_settings.get("age")
+            age_band = child_settings.get("age_band", "6-12")
+        age_instruction = (
+            "孩子年龄未设置，请使用适合6-12岁、短句、低抽象度的表达。"
+            if child_age is None else
+            ("孩子年龄是6-8岁，请使用更短句子、具体物品、3-4步流程，避免抽象术语。"
+             if age_band == "6-8" else
+             "孩子年龄是9-12岁，可以使用更复杂的因果关系、证据比较和5-6步流程。")
+        )
 
         ctx = (f"\n\n你（橙橙）现在要和你的孩子伙伴玩一个叫「{t['theme']}」的冒险。"
-               f"\n背景：{t['background']}"
-               f"\n这个冒险想让孩子体会到：{t['goal']}"
+                f"\n背景：{t['background']}"
+                f"\n这个冒险想让孩子体会到：{t['goal']}"
+                f"\n【年龄适配】{age_instruction}"
                + FRAMEWORK_DESC +
                f"\n\n现在，请你以橙橙的身份，用积木拼出这个冒险的完整流程。"
                f"\n每步可以给 step_id（可选）；choice 需要跳转时，leads_to 必须指向后面某步的 step_id。"

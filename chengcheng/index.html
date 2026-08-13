@@ -742,7 +742,7 @@ async function showParentDashboard(){
         <section class="dashboard-section"><h2>儿童档案</h2><p class="identity-lead">每个孩子都有独立的访问码、对话上下文和长期记忆。</p><div class="child-list">${rows}</div>
           <h3 id="childFormTitle">创建儿童档案</h3>
           <form class="identity-form" id="childProfileForm" onsubmit="saveChildProfile(event)" style="margin-top:12px">
-            <div class="form-row"><label class="field">孩子称呼<input id="newChildName" maxlength="24" placeholder="例如：小雨" required></label><label class="field">备用表情<input id="newChildAvatar" maxlength="16" value="🙂" oninput="renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId))" required></label></div>
+            <div class="form-row"><label class="field">孩子称呼<input id="newChildName" maxlength="24" placeholder="例如：小雨" required></label><label class="field">年龄<input id="newChildAge" type="number" min="6" max="12" placeholder="6-12岁" required></label><label class="field">备用表情<input id="newChildAvatar" maxlength="16" value="🙂" oninput="renderAvatarPreview(parentChildren.find(item=>item.child_id===editingChildId))" required></label></div>
             <div class="avatar-editor">
               <div class="avatar-preview" id="avatarPreview"><span>🙂</span></div>
               <div class="avatar-upload"><strong>头像照片</strong><label class="file-picker-label"><input id="newChildImage" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onchange="handleAvatarFileChange(event)"><span>选择照片</span></label><div class="upload-note" id="avatarUploadNote">支持 JPG、PNG、WebP、GIF，文件最大 500K。不上传时使用备用表情。</div><button class="ui-btn quiet" type="button" onclick="clearAvatarSelection()">清除已选照片</button></div>
@@ -755,6 +755,7 @@ async function showParentDashboard(){
         </section>
         <section class="dashboard-section"><h2>橙橙的长期记忆</h2><p class="identity-lead">这里展示橙橙眼中的关系、共同经历、内在回声，以及需要父母知道的安全事件；不展示普通最近聊天。</p><div id="memoryPanel"><div class="empty-state">选择一个儿童档案查看。</div></div></section>
       </div>
+      <section class="dashboard-section" id="protectionPanel"><h2>未成年人保护模式</h2><p class="identity-lead">橙橙默认开启保护：按年龄适配任务，并限制每天的聊天轮数。选择孩子后可以查看今日使用情况。</p><div class="empty-state">选择一个儿童档案查看保护状态。</div></section>
       <section class="dashboard-section" id="growthReportPanel"><h2>成长报告</h2><p class="identity-lead">选择一个儿童档案，查看孩子这周的成长速览和能力雷达；底部可以预约老肖的 1 对 1 咨询。</p><div class="empty-state" id="growthReportContent">还没有选择儿童档案。</div></section>`,{wide:true});
     loadParentLetterBar();
     loadConsultPreview();
@@ -792,7 +793,24 @@ async function loadConsultPreview(){
   }catch(error){ consultConfig=null; }
 }
 
+async function loadChildProtection(childId){
+  const panel=document.getElementById('protectionPanel');
+  if(!panel) return;
+  try{
+    const data=await requestJson(`/api/identity/protection?child_id=${encodeURIComponent(childId)}`);
+    const p=data.protection||{};
+    const usage=p.usage||{};
+    panel.innerHTML=`<h2>未成年人保护模式</h2>
+      <p class="identity-lead">橙橙默认开启保护：按年龄适配任务，并限制每天的聊天轮数。</p>
+      <div class="memory-meta"><span>年龄段</span><span>${safeText(p.age?p.age+'岁 · '+p.age_band+'岁':'未设置年龄')}</span></div>
+      <div class="memory-meta"><span>保护模式</span><span class="memory-status">已开启</span></div>
+      <div class="memory-meta"><span>今日聊天</span><span>${Number(usage.chat_turns)||0}/${Number(p.daily_chat_limit)||0} 轮</span></div>
+      <div class="memory-meta"><span>今日被拦截</span><span>${Number(usage.blocked_turns)||0} 次</span></div>`;
+  }catch(error){ panel.innerHTML=`<h2>未成年人保护模式</h2><div class="empty-state">${safeText(identityErrorMessage(error))}</div>`; }
+}
+
 async function loadParentGrowthReport(childId){
+  loadChildProtection(childId);
   const child=parentChildren.find(item=>item.child_id===childId);
   memoryPanelChildId=childId;
   const box=document.getElementById('growthReportContent');
@@ -944,8 +962,9 @@ function beginEditChild(childId){
   editingChildId=childId;
   avatarUploadRejected=false;
   document.getElementById('childFormTitle').textContent='编辑儿童档案';
-  document.getElementById('newChildName').value=child.display_name;
-  document.getElementById('newChildAvatar').value=child.avatar||'🙂';
+   document.getElementById('newChildName').value=child.display_name;
+   document.getElementById('newChildAge').value=child.age||'';
+   document.getElementById('newChildAvatar').value=child.avatar||'🙂';
   document.getElementById('newChildImage').value='';
   document.getElementById('newChildCode').required=false;
   document.getElementById('childCodeField').hidden=true;
@@ -964,8 +983,9 @@ function cancelChildEdit(){
   resetAvatarPreviewUrl();
   document.getElementById('childProfileForm').reset();
   document.getElementById('childFormTitle').textContent='创建儿童档案';
-  document.getElementById('newChildAvatar').value='🙂';
-  document.getElementById('newChildCode').required=true;
+   document.getElementById('newChildAvatar').value='🙂';
+   document.getElementById('newChildAge').value='';
+   document.getElementById('newChildCode').required=true;
   document.getElementById('childCodeField').hidden=false;
   document.getElementById('saveChildButton').textContent='创建档案';
   document.getElementById('cancelEditButton').hidden=true;
@@ -983,8 +1003,9 @@ async function saveChildProfile(event){
   setIdentityBusy(button,true,editingChildId?'正在保存':'正在创建');
   try{
     const body={
-      display_name:document.getElementById('newChildName').value,
-      avatar:document.getElementById('newChildAvatar').value,
+       display_name:document.getElementById('newChildName').value,
+       age:Number(document.getElementById('newChildAge').value),
+       avatar:document.getElementById('newChildAvatar').value,
     };
     const imageInput=document.getElementById('newChildImage');
     const file=imageInput.files&&imageInput.files[0];
