@@ -1893,6 +1893,20 @@ class IdentityStore:
                     raise ValueError("message_json is not an object")
             except (json.JSONDecodeError, TypeError, ValueError):
                 message = {"role": row["role"], "content": row["content"]}
+            # 注入时间戳到 user/assistant 消息前面（UTC+8）
+            ts = row["created_at"] if "created_at" in row.keys() else None
+            if ts and message.get("role") in ("user", "assistant"):
+                content = message.get("content", "")
+                if isinstance(content, str) and content:
+                    try:
+                        from datetime import datetime, timezone, timedelta
+                        dt = datetime.fromtimestamp(int(ts), tz=timezone(timedelta(hours=8)))
+                        tag = dt.strftime("[%m-%d %H:%M]")
+                        # 避免重复注入
+                        if not content.startswith("["):
+                            message["content"] = f"{tag} {content}"
+                    except (ValueError, TypeError, OSError):
+                        pass
             messages.append(message)
         return messages
 
@@ -1918,7 +1932,7 @@ class IdentityStore:
             placeholders = ",".join("?" for _ in kept_turn_ids)
             rows = conn.execute(
                 f"""
-                SELECT role, content, message_json
+                SELECT role, content, message_json, created_at
                 FROM hot_context_messages
                 WHERE child_id = ? AND turn_id IN ({placeholders})
                 ORDER BY id
@@ -1939,7 +1953,7 @@ class IdentityStore:
                 placeholders = ",".join("?" for _ in kept_turn_ids)
                 rows = conn.execute(
                     f"""
-                    SELECT role, content, message_json
+                    SELECT role, content, message_json, created_at
                     FROM hot_context_messages
                     WHERE child_id = ? AND turn_id NOT IN ({placeholders})
                     ORDER BY id
@@ -1949,7 +1963,7 @@ class IdentityStore:
             else:
                 rows = conn.execute(
                     """
-                    SELECT role, content, message_json
+                    SELECT role, content, message_json, created_at
                     FROM hot_context_messages
                     WHERE child_id = ?
                     ORDER BY id
@@ -2002,7 +2016,7 @@ class IdentityStore:
             placeholders = ",".join("?" for _ in kept_turn_ids)
             pruned_rows = conn.execute(
                 f"""
-                SELECT role, content, message_json
+                SELECT role, content, message_json, created_at
                 FROM hot_context_messages
                 WHERE child_id = ? AND turn_id NOT IN ({placeholders})
                 ORDER BY id

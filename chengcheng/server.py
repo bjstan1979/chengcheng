@@ -785,6 +785,21 @@ QUESTS = {
     }
 }
 
+
+def _llm_request_with_retry(url, headers, json, max_retries=2, timeout=45):
+    """带529重试的LLM请求封装。MiniMax 529是临时过载，等几秒重试通常能成功。\n    参数与 requests.post 一致：json=请求体dict。"""
+    import time as _time
+    for attempt in range(max_retries + 1):
+        r = requests.post(url, headers=headers, json=json, timeout=timeout)
+        if r.status_code == 529 and attempt < max_retries:
+            wait = 3 * (attempt + 1)  # 3s, 6s
+            print(f"[llm-retry] 529 过载，{wait}秒后重试 (attempt {attempt+1}/{max_retries})", flush=True)
+            _time.sleep(wait)
+            continue
+        r.raise_for_status()
+        return r
+    return r  # 最后一次的结果，raise_for_status会抛异常
+
 def llm(system, history, max_tokens=4000, user_message=None):
     """调用 LLM。child input 应通过 user_message 参数传递（user role），
     不要拼进 system prompt，防止 prompt 注入绕过安全指令。"""
@@ -794,11 +809,11 @@ def llm(system, history, max_tokens=4000, user_message=None):
     ] + [_clean_history_message(m) for m in history if _clean_history_message(m)]
     if user_message:
         msgs.append({"role": "user", "content": str(user_message)[:2000]})
-    r = requests.post(f"{BASE}/chat/completions",
+    r = _llm_request_with_retry(
+        f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
         json={"model": MODEL, "messages": msgs, "max_tokens": max_tokens, "temperature": 0.7, "thinking": {"type": "disabled"}},
-        timeout=45)
-    r.raise_for_status()
+    )
     data = r.json()
     choices = data.get("choices") or []
     if not choices:
@@ -809,6 +824,7 @@ def llm(system, history, max_tokens=4000, user_message=None):
     # MiniMax-M3 等 reasoning 模型会输出 <think>...</think> 推理过程，需要过滤
     import re as _re
     content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
+    content = _re.sub(r'^\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*', '', content)
     if not content:
         raise RuntimeError("LLM returned only think tags, no actual content")
     return content
@@ -1388,7 +1404,7 @@ def _llm_safety_result(text: str) -> dict:
         "普通撒娇、短暂生气、一般学习压力不是安全风险。隐晦的求助、威胁、保密要求要认真判断。\n"
         f"孩子的话：\n{text[:6000]}"
     )
-    resp = requests.post(
+    resp = _llm_request_with_retry(
         f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
         json={
@@ -1398,9 +1414,7 @@ def _llm_safety_result(text: str) -> dict:
             "temperature": 0.1,
             "thinking": {"type": "disabled"},
         },
-        timeout=45,
     )
-    resp.raise_for_status()
     content = resp.json()["choices"][0]["message"].get("content") or ""
     result = _extract_json_object(content)
     severity = result.get("severity")
@@ -1496,7 +1510,7 @@ def _compress_agent_memory_block(store, child_id, block_key, agent_id=None):
         "只保留最重要、最稳定、最能帮助未来陪伴的内容；合并重复主题；不要新增事实；输出纯文本，不要JSON。\n"
         f"当前 block：\n{block['value']}\n\n活跃条目：\n{source}"
     )
-    resp = requests.post(
+    resp = _llm_request_with_retry(
         f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
         json={
@@ -1506,9 +1520,7 @@ def _compress_agent_memory_block(store, child_id, block_key, agent_id=None):
             "temperature": 0.2,
             "thinking": {"type": "disabled"},
         },
-        timeout=45,
     )
-    resp.raise_for_status()
     value = resp.json()["choices"][0]["message"].get("content") or ""
     store.rethink_agent_memory_block(
         child_id, block_key, value, reason="block_compress", agent_id=agent_id
@@ -1673,7 +1685,7 @@ def _reflect_dialogue(system, store, child_id, source, chat_memory_candidates=No
         "没有要写的内容时输出：{\"memories\":[],\"rethink_blocks\":[]}\n\n"
         f"你刚刚经历的对话：\n{source}"
     )
-    response = requests.post(
+    response = _llm_request_with_retry(
         f"{BASE}/chat/completions",
         headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
         json={
@@ -1688,9 +1700,7 @@ def _reflect_dialogue(system, store, child_id, source, chat_memory_candidates=No
             "temperature": 0.2,
             "thinking": {"type": "disabled"},
         },
-        timeout=45,
     )
-    response.raise_for_status()
     content = response.json()["choices"][0]["message"].get("content") or ""
     parsed = _extract_json_object(content)
 
@@ -1872,7 +1882,15 @@ def _clean_history_message(msg):
         content = ""
     if not isinstance(content, str):
         content = ""
-    return {"role": role, "content": content[:8000]}
+    cleaned = {"role": role, "content": content[:8000]}
+    # 保留 assistant 的 tool_calls 和 tool 消息的关联字段
+    # 缺少这些会导致 API 报 400: tool result's tool id not found
+    if role == "assistant" and msg.get("tool_calls"):
+        cleaned["tool_calls"] = msg["tool_calls"]
+    if role == "tool":
+        cleaned["tool_call_id"] = str(msg.get("tool_call_id") or "")
+        cleaned["name"] = str(msg.get("name") or "")
+    return cleaned
 
 
 def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_overlay=""):
@@ -1901,7 +1919,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
                 "type": "function",
                 "function": {"name": preferred_tool},
             }
-        response = requests.post(
+        response = _llm_request_with_retry(
             f"{BASE}/chat/completions",
             headers={"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"},
             json={
@@ -1913,9 +1931,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
                 "tools": CHAT_TOOLS,
                 "tool_choice": tool_choice,
             },
-            timeout=45,
         )
-        response.raise_for_status()
         message = response.json()["choices"][0]["message"]
         tool_calls = message.get("tool_calls") or []
         if not tool_calls:
@@ -1923,6 +1939,7 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
             # 过滤 reasoning 模型的 <think> 标签
             import re as _re
             content = _re.sub(r'<think>.*?</think>', '', content, flags=_re.DOTALL).strip()
+            content = _re.sub(r'^\[\d{2}-\d{2}\s+\d{2}:\d{2}\]\s*', '', content)
             if content:
                 final_message = {"role": "assistant", "content": content}
                 reflection_events = _run_post_turn_memory_reflection(
@@ -3116,7 +3133,9 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(history, list):
                 history = []
         try:
-            prompt_history = history + [{"role":"user","content":contextual_user}]
+            # 当轮 user 消息加 UTC+8 时间戳
+            _now_tag = datetime.datetime.now(_SHANGHAI_TIMEZONE).strftime("[%m-%d %H:%M]")
+            prompt_history = history + [{"role":"user","content":f"{_now_tag} {contextual_user}"}]
             if child_id:
                 reply = chat_with_memory(
                     SYSTEM,
@@ -3127,7 +3146,8 @@ class H(BaseHTTPRequestHandler):
                 )
             else:
                 reply = llm(SYSTEM, prompt_history, max_tokens=4000)
-        except Exception:
+        except Exception as exc:
+            print(f"[chat-error] child={child_id} turn={turn_id} err={exc}", flush=True)
             reply = "（橙橙有点累了，稍后再找我玩呀～）"
         sources = getattr(reply, "sources", [])
         media = getattr(reply, "media", [])
@@ -3137,7 +3157,7 @@ class H(BaseHTTPRequestHandler):
         if child_id:
             if not isinstance(trace_messages, list) or not trace_messages:
                 trace_messages = [
-                    {"role": "user", "content": contextual_user},
+                    {"role": "user", "content": f"{_now_tag} {contextual_user}"},
                     {"role": "assistant", "content": reply},
                 ]
             store = get_identity_store()
