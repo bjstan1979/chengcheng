@@ -90,6 +90,23 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("@media (prefers-reduced-motion:reduce)", self.html)
         self.assertIn("button:focus-visible,input:focus-visible", self.html)
 
+    def test_child_header_keeps_park_and_profile_controls_in_one_layout_flow(self):
+        header = self.html.split('<header class="app-header"', 1)[1].split(
+            "</header>", 1
+        )[0]
+        self.assertIn('class="app-header-actions"', header)
+        self.assertLess(header.index('class="park-launcher"'), header.index('id="profileBar"'))
+
+        actions_rule = self.html.split(".app-header-actions {", 1)[1].split("}", 1)[0]
+        park_rule = self.html.split(".park-launcher {", 1)[1].split("}", 1)[0]
+        profile_rule = self.html.split(".profile-bar {", 1)[1].split("}", 1)[0]
+        self.assertIn("display:flex", actions_rule)
+        self.assertIn("gap:var(--space-sm)", actions_rule)
+        self.assertIn("margin-inline-start:auto", actions_rule)
+        self.assertIn("flex:0 0 auto", park_rule)
+        self.assertNotIn("margin-inline-end", park_rule)
+        self.assertNotIn("position:fixed", profile_rule)
+
     def test_quest_cards_wrap_long_text_inside_their_grid_track(self):
         data_card_rule = self.html.split(".data-card {", 1)[1].split("}", 1)[0]
         self.assertIn("min-width:0", data_card_rule)
