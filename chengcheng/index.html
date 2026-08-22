@@ -302,6 +302,7 @@
   .park-action { min-height:3.125rem; display:inline-flex; align-items:center; justify-content:center; gap:var(--space-xs); border:2px solid white; border-radius:var(--radius-round); padding:var(--space-sm) var(--space-lg); background:var(--color-surface); color:var(--color-ink); font-weight:800; cursor:pointer; text-decoration:none; box-shadow:0 .45rem 1rem color-mix(in oklch,var(--color-accent) 11%,transparent); transition:transform var(--dur-short) var(--ease-out),box-shadow var(--dur-short) var(--ease-out),background var(--dur-micro) var(--ease-out); }
   .park-action:hover { transform:translateY(-2px) scale(1.015); box-shadow:0 .7rem 1.4rem color-mix(in oklch,var(--color-accent) 17%,transparent); }
   .park-action:active { transform:scale(.96); }
+  .park-action:disabled { opacity:.48; cursor:not-allowed; transform:none; box-shadow:none; }
   .park-action.primary { border-color:color-mix(in oklch,var(--color-accent) 78%,white); background:linear-gradient(145deg,var(--color-accent),oklch(62% .17 62)); color:var(--color-accent-ink); }
   .park-action.secondary { border-color:color-mix(in oklch,var(--color-secondary) 34%,white); background:color-mix(in oklch,var(--color-secondary-soft) 80%,white); }
   .park-action.chat { border-color:color-mix(in oklch,var(--park-violet) 28%,white); background:color-mix(in oklch,var(--park-violet) 10%,white); color:color-mix(in oklch,var(--park-violet) 78%,var(--color-ink)); }
@@ -344,23 +345,49 @@
   .park-page-head h1 { font-family:var(--font-body); font-size:clamp(var(--text-2xl),5vw,3.25rem); font-weight:900; letter-spacing:-.055em; }
   .park-page-head p { max-width:58ch; margin-block-start:var(--space-xs); color:var(--color-ink-2); line-height:1.65; text-wrap:pretty; }
   .park-progress { flex:0 0 auto; border:2px solid white; border-radius:var(--radius-round); padding:var(--space-sm) var(--space-md); background:color-mix(in oklch,var(--color-accent-soft) 72%,white); color:var(--color-accent); font-family:var(--font-label); font-size:var(--text-sm); font-weight:800; box-shadow:0 .4rem 1rem color-mix(in oklch,var(--color-accent) 9%,transparent); }
+  .park-library-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:var(--space-md); margin-block-end:var(--space-lg); border-block:var(--rule-hairline) solid color-mix(in oklch,var(--color-rule) 72%,transparent); padding-block:var(--space-md); }
+  .park-topic-filter { min-width:0; display:flex; flex-wrap:wrap; gap:var(--space-xs); }
+  .park-topic-button { min-height:2.625rem; display:inline-flex; align-items:center; gap:.35rem; border:2px solid transparent; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-md); background:color-mix(in oklch,var(--color-surface) 76%,transparent); color:var(--color-ink-2); font-weight:800; white-space:nowrap; cursor:pointer; transition:transform var(--dur-micro) var(--ease-out),border-color var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out); }
+  .park-topic-button:hover { transform:translateY(-2px); border-color:color-mix(in oklch,var(--color-accent) 25%,white); }
+  .park-topic-button[aria-pressed="true"] { border-color:color-mix(in oklch,var(--color-accent) 65%,white); background:var(--color-accent-soft); color:var(--color-accent); box-shadow:0 .3rem .8rem color-mix(in oklch,var(--color-accent) 10%,transparent); }
+  .park-library-summary { color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-sm); font-variant-numeric:tabular-nums; white-space:nowrap; }
   .park-knowledge-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-md); }
-  .park-knowledge-card { min-height:13rem; display:flex; flex-direction:column; border:3px solid white; border-radius:1.75rem; padding:var(--space-lg); background:var(--color-surface); box-shadow:0 .8rem 1.8rem color-mix(in oklch,var(--color-accent) 9%,transparent); transition:transform var(--dur-short) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
-  .park-knowledge-card:nth-child(1) { background:oklch(96% .035 70); }
-  .park-knowledge-card:nth-child(2) { background:oklch(96% .03 225); }
-  .park-knowledge-card:nth-child(3) { background:oklch(96% .032 20); }
-  .park-knowledge-card:nth-child(4) { background:oklch(96% .03 158); }
+  .park-knowledge-card { min-width:0; min-height:14rem; display:flex; flex-direction:column; border:3px solid white; border-radius:1.75rem; padding:var(--space-lg); background:var(--color-surface); box-shadow:0 .8rem 1.8rem color-mix(in oklch,var(--color-accent) 9%,transparent); animation:parkCardIn 420ms var(--ease-out) both; transition:transform var(--dur-short) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
+  .park-knowledge-card:nth-child(6n+1) { background:oklch(96% .035 70); }
+  .park-knowledge-card:nth-child(6n+2) { background:oklch(96% .03 225); }
+  .park-knowledge-card:nth-child(6n+3) { background:oklch(96% .032 20); }
+  .park-knowledge-card:nth-child(6n+4) { background:oklch(96% .03 158); }
+  .park-knowledge-card:nth-child(6n+5) { background:oklch(96% .028 300); }
+  .park-knowledge-card:nth-child(6n) { background:oklch(96% .032 90); }
+  .park-knowledge-card:nth-child(2) { animation-delay:45ms; }
+  .park-knowledge-card:nth-child(3) { animation-delay:90ms; }
+  .park-knowledge-card:nth-child(4) { animation-delay:135ms; }
+  .park-knowledge-card:nth-child(5) { animation-delay:180ms; }
+  .park-knowledge-card:nth-child(6) { animation-delay:225ms; }
   .park-knowledge-card:hover { transform:translateY(-4px); box-shadow:0 1rem 2.2rem color-mix(in oklch,var(--color-accent) 14%,transparent); }
   .park-knowledge-card.done { border-color:color-mix(in oklch,var(--color-secondary) 56%,white); }
-  .park-knowledge-meta { display:flex; align-items:center; justify-content:space-between; gap:var(--space-sm); margin-block-end:var(--space-lg); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .park-knowledge-meta { display:flex; align-items:center; justify-content:space-between; gap:var(--space-sm); margin-block-end:var(--space-md); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .park-knowledge-category { width:max-content; max-width:100%; border-radius:var(--radius-round); padding:.3rem .6rem; background:color-mix(in oklch,var(--color-surface) 76%,transparent); color:var(--color-accent); font-size:var(--text-xs); font-weight:800; }
   .park-done-mark { color:var(--color-secondary); font-weight:800; }
-  .park-knowledge-card h2 { font-family:var(--font-body); font-size:var(--text-lg); font-weight:900; letter-spacing:-.03em; }
-  .park-knowledge-card p { margin-block:var(--space-xs) var(--space-lg); color:var(--color-ink-2); line-height:1.62; }
+  .park-knowledge-card h2 { margin-block-start:var(--space-xs); font-family:var(--font-body); font-size:var(--text-lg); font-weight:900; letter-spacing:-.03em; text-wrap:balance; }
+  .park-knowledge-card p { margin-block:var(--space-xs) var(--space-lg); color:var(--color-ink-2); line-height:1.62; text-wrap:pretty; }
   .park-knowledge-card .park-action { width:100%; margin-block-start:auto; }
+  .park-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:var(--space-xs); margin-block-start:var(--space-xl); }
+  .park-page-button { min-width:2.75rem; min-height:2.75rem; border:2px solid white; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-sm); background:var(--color-surface); color:var(--color-ink); font-weight:800; cursor:pointer; box-shadow:0 .3rem .8rem color-mix(in oklch,var(--color-accent) 8%,transparent); transition:transform var(--dur-micro) var(--ease-out),background var(--dur-short) var(--ease-out); }
+  .park-page-button:hover:not(:disabled) { transform:translateY(-2px); background:var(--color-accent-soft); }
+  .park-page-button[aria-current="page"] { border-color:var(--color-accent); background:var(--color-accent); color:var(--color-accent-ink); }
+  .park-page-button:disabled { opacity:.42; cursor:not-allowed; }
+  .park-page-label { min-width:6rem; color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-sm); text-align:center; font-variant-numeric:tabular-nums; }
+  .park-reference-note { margin-block-start:var(--space-xl); border-radius:1.25rem; padding:var(--space-md); background:color-mix(in oklch,var(--color-surface) 72%,transparent); color:var(--color-muted); font-size:var(--text-xs); line-height:1.65; }
+  .park-reference-note summary { color:var(--color-ink-2); font-weight:800; cursor:pointer; }
+  .park-reference-note p { margin-block-start:var(--space-xs); }
+  .park-reference-note a { color:var(--color-accent); font-weight:700; }
   .park-article { width:min(100%,48rem); margin-inline:auto; }
   .park-back { display:inline-flex; align-items:center; border:2px solid white; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-md); background:color-mix(in oklch,var(--color-surface) 82%,transparent); color:var(--color-accent); font-weight:800; cursor:pointer; box-shadow:0 .35rem .9rem var(--color-shadow); }
   .park-article-card { margin-block-start:var(--space-lg); border:3px solid white; border-radius:2rem; padding:clamp(var(--space-lg),5vw,var(--space-xl)); background:color-mix(in oklch,var(--color-surface) 94%,var(--color-accent-soft)); box-shadow:0 1.2rem 3rem color-mix(in oklch,var(--color-accent) 13%,transparent); }
   .park-article-icon { width:4.5rem; height:4.5rem; display:grid; place-items:center; margin-block-end:var(--space-lg); border:2px solid white; border-radius:1.45rem; background:var(--color-accent-soft); font-size:var(--text-2xl); box-shadow:0 .5rem 1rem color-mix(in oklch,var(--color-accent) 12%,transparent); }
+  .park-article-meta { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-xs); margin-block-end:var(--space-sm); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .park-article-meta span:first-child { border-radius:var(--radius-round); padding:.3rem .65rem; background:var(--color-accent-soft); color:var(--color-accent); font-weight:800; }
   .park-article h1 { font-family:var(--font-body); font-size:clamp(var(--text-xl),5vw,var(--text-2xl)); font-weight:900; letter-spacing:-.045em; }
   .park-article-summary { margin-block:var(--space-sm) var(--space-lg); color:var(--color-accent); font-size:var(--text-md); font-weight:700; line-height:1.55; }
   .park-article-body { display:grid; gap:var(--space-md); color:var(--color-ink-2); font-size:var(--text-md); line-height:1.75; }
@@ -372,6 +399,8 @@
   .park-quiz-option.correct { border-color:var(--color-secondary); background:var(--color-secondary-soft); }
   .park-quiz-option.incorrect { border-color:var(--color-danger); color:var(--color-danger); }
   .park-quiz-feedback { min-height:1.5rem; margin-block-start:var(--space-sm); color:var(--color-ink-2); font-weight:700; line-height:1.5; }
+  .park-article-navigation { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm); margin-block-start:var(--space-lg); }
+  .park-article-navigation .park-action { min-width:0; padding-inline:var(--space-md); }
   .park-growth-summary { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(16rem,.8fr); gap:var(--space-sm); }
   .park-level-card,.park-record-card { border:3px solid white; border-radius:1.75rem; padding:var(--space-xl); background:var(--color-surface); box-shadow:0 .9rem 2rem color-mix(in oklch,var(--color-accent) 10%,transparent); }
   .park-level-card { background:linear-gradient(135deg,oklch(90% .075 68),oklch(93% .055 88)); color:var(--color-ink); }
@@ -403,6 +432,10 @@
     .park-method-strip { grid-template-columns:1fr; }
     .park-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .park-card.featured,.park-card.wide { grid-column:span 2; }
+    .park-library-toolbar { grid-template-columns:1fr; align-items:start; }
+    .park-topic-filter { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-inline:contain; padding-block-end:var(--space-xs); scrollbar-width:thin; }
+    .park-topic-button { flex:0 0 auto; }
+    .park-library-summary { white-space:normal; }
     .park-knowledge-grid { grid-template-columns:1fr; }
     .park-card { min-height:12rem; padding:var(--space-md); }
     .park-card-icon { margin-block-end:var(--space-md); }
@@ -429,6 +462,13 @@
     .park-hero-visual { min-height:15rem; }
     .park-mascot { width:min(72%,13.5rem); border-radius:2rem; }
     .park-skill-chip { font-size:var(--text-xs); padding:.45rem .65rem; }
+    .park-knowledge-card { min-height:0; padding:var(--space-md); }
+    .park-pagination { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .park-page-label { grid-column:1/-1; grid-row:1; width:100%; }
+    .park-page-button:first-child { grid-column:1/3; grid-row:2; width:100%; }
+    .park-page-button:last-child { grid-column:3/5; grid-row:2; width:100%; }
+    .park-page-button:nth-child(n+2):not(:last-child) { grid-row:3; justify-self:center; }
+    .park-article-navigation { grid-template-columns:1fr; }
     .app-header-actions { gap:var(--space-xs); }
     .profile-bar { max-width:calc(100% - var(--space-md)); height:3rem; }
     .profile-bar-name { max-width:5.5rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -705,34 +745,183 @@ const REFLECTION_CHOICES = [
   {code:'blind_trust', text:'我不该直接相信它的结果'},
   {code:'unsure', text:'我还不确定'},
 ];
+const PARK_KNOWLEDGE_CATEGORIES = Object.freeze([
+  {id:'how', label:'AI 怎么工作', icon:'⚙️'},
+  {id:'judge', label:'会用也会判断', icon:'🔎'},
+  {id:'safe', label:'安全与责任', icon:'🧭'},
+  {id:'create', label:'创造与未来', icon:'🌏'},
+]);
+const PARK_ENCYCLOPEDIA_PAGE_SIZE = 6;
+let parkEncyclopediaCategory = 'all';
+let parkEncyclopediaPage = 1;
 const PARK_KNOWLEDGE = Object.freeze([
   {
-    id:'training-data', icon:'🧩', title:'什么是训练数据？',
+    id:'what-is-ai', category:'how', icon:'🧠', title:'什么是人工智能？',
+    summary:'AI 是人设计的计算机系统，能从数据中找规律，并完成一些通常需要人来判断的任务。',
+    body:['会推荐歌曲、识别语音、规划路线的程序，都可能使用人工智能。它们的本领不同，并不是一个什么都会的“电子大脑”。','AI 的能力来自人写下的方法、提供的数据和设定的目标。它可以处理得很快，但速度快不代表每次都正确。','认识 AI 的第一步，不是把它想成魔法，而是问：它在完成什么任务？用了什么信息？结果由谁负责？'],
+    question:'下面哪句话更准确地描述 AI？',
+    options:['一种从数据中找规律、完成特定任务的计算机系统','一台永远不会犯错的机器','所有 AI 都拥有完全相同的本领'], answer:0,
+  },
+  {
+    id:'training-data', category:'how', icon:'🧩', title:'什么是训练数据？',
     summary:'AI 学本领时，也需要看很多例子。那些例子就是训练数据。',
     body:['如果想让 AI 分清猫和狗，人们会先给它看许多标着“猫”或“狗”的图片。AI 从这些例子里寻找重复出现的特征。','训练数据不只是图片，也可以是文字、声音或数字。例子是否丰富、准确，会影响 AI 学到什么。','所以，AI 给出的结果并不是凭空产生的。我们可以继续追问：它可能看过什么数据？这些数据够全面吗？'],
     question:'下面哪一种最像 AI 的训练数据？',
     options:['一本锁在柜子里、从未给 AI 看过的书','许多已经标好名字的动物图片','AI 自己随口编出的答案'], answer:1,
   },
   {
-    id:'image-recognition', icon:'👀', title:'AI 为什么能认图片？',
+    id:'machine-learning', category:'how', icon:'📈', title:'机器学习是怎么“学”的？',
+    summary:'机器学习会调整内部的许多数字，让自己的预测在练习中少错一点。',
+    body:['训练时，系统先做一次预测，再把预测和正确答案比较。错得多，就调整内部参数，然后重新尝试。','这个过程可能重复很多次。它学到的是数据里的数学规律，并不是把老师讲的话像笔记一样逐句背下来。','如果练习题太少、答案标错，或真实情况和练习差别很大，学出来的规律就可能不好用。'],
+    question:'机器学习训练时，通常会做什么？',
+    options:['预测、比较结果，再调整参数','只练习一次就永远学会','把所有资料原封不动地打印出来'], answer:0,
+  },
+  {
+    id:'image-recognition', category:'how', icon:'👀', title:'AI 为什么能认图片？',
     summary:'AI 看见的不是“可爱小猫”，而是许多像素和其中反复出现的图案。',
     body:['一张数字图片由很多小色块组成，这些小色块叫像素。AI 会把像素转换成数字，再寻找边缘、形状、颜色等规律。','当它看过很多例子后，就能猜测新图片更像哪一类。但光线、角度或没见过的东西，都可能让它认错。','因此“AI 认出来了”更接近一种有根据的猜测，而不是像人一样真正认识了图片里的朋友。'],
     question:'AI 识别一张新图片时，最接近下面哪种做法？',
     options:['根据学过的图案进行猜测','闭上眼睛随便选择','像人一样回忆和它相处的经历'], answer:0,
   },
   {
-    id:'ai-mistakes', icon:'⚠️', title:'AI 为什么也会答错？',
+    id:'generative-ai', category:'how', icon:'✨', title:'什么是生成式 AI？',
+    summary:'生成式 AI 会根据学过的规律，组合出新的文字、图片、声音或视频。',
+    body:['有些 AI 负责分类，例如判断图片里有没有自行车；生成式 AI 则会创造新的内容，例如写故事或画一幅新图。','它生成的内容通常不是从资料里直接剪下一整块，而是根据大量例子中学到的规律一步步组合。','“新生成”也不保证“完全原创或一定真实”。作品可能像训练资料，也可能出现错误，所以仍要检查与说明使用了 AI。'],
+    question:'下面哪项最像生成式 AI 的任务？',
+    options:['根据描述画一张从未画过的太空城','测量桌子的真实长度','给已经排好的书贴上编号'], answer:0,
+  },
+  {
+    id:'prediction-and-understanding', category:'how', icon:'🔤', title:'预测文字等于理解吗？',
+    summary:'语言模型会预测接下来适合出现的词；句子通顺，并不能单独证明它真正理解了事情。',
+    body:['语言模型会把文字变成一小段一小段的符号，再计算下一段文字出现的可能性。不断重复，就形成了一段回答。','它能写出像解释、安慰或推理的话，是因为学到了语言中的复杂规律。但我们无法只凭一段流畅文字确认它像人一样理解或感受。','因此使用时既不必把它当成随机胡说，也不要因为它说得像人就放弃判断。看任务、证据和结果更可靠。'],
+    question:'AI 的回答读起来很顺，能说明什么？',
+    options:['说明它一定理解所有内容','说明文字组合得通顺，但事实仍需检查','说明它永远比人更聪明'], answer:1,
+  },
+  {
+    id:'ai-mistakes', category:'judge', icon:'⚠️', title:'AI 为什么也会答错？',
     summary:'AI 擅长预测“接下来最像什么”，但听起来像真的，不等于事实就是真的。',
     body:['生成文字的 AI 会根据前面的内容，预测接下来可能出现哪些词。它可以把句子说得很流畅，却不一定核对过每个事实。','如果问题缺少信息、训练数据有偏差，或遇到全新的情况，AI 更容易给出不可靠的答案。','重要信息要查来源、和不同资料对照，必要时请教懂这件事的人。会验证，是使用 AI 很重要的本领。'],
     question:'AI 给出一个很肯定的答案后，最稳妥的做法是什么？',
     options:['只要语气肯定就马上相信','查看来源，并和可靠资料对照','让 AI 再把语气说得更肯定'], answer:1,
   },
   {
-    id:'human-value', icon:'🤝', title:'人和 AI 各自擅长什么？',
-    summary:'AI 能快速处理信息；人能感受关系、承担选择带来的责任。',
+    id:'better-prompts', category:'judge', icon:'🗣️', title:'怎样把问题说清楚？',
+    summary:'告诉 AI 目标、必要背景和希望的形式，通常比只丢几个词更容易得到有用答案。',
+    body:['“讲讲恐龙”和“给三年级学生用三句话解释霸王龙吃什么”会得到很不一样的回答，因为后者说明了对象、范围和长度。','好问题不一定很长。你可以先说要做什么，再补充重要条件，最后要求 AI 标出不确定或需要核实的地方。','如果第一次结果不好，可以指出哪里不合适并继续修改。提问是合作的开始，不是按下一个保证正确的按钮。'],
+    question:'哪一个提问更清楚？',
+    options:['植物','用三句话向小学生解释植物为什么需要阳光','随便说点什么'], answer:1,
+  },
+  {
+    id:'verify-sources', category:'judge', icon:'📚', title:'怎样核对 AI 的答案？',
+    summary:'找得到原始来源、能和多份可靠资料对上，答案才更值得相信。',
+    body:['先把回答里的关键事实圈出来，例如人名、日期、数字和因果关系。这些地方最适合单独查证。','优先查看政府、学校、博物馆、科学机构或原作者发布的资料，并确认页面日期和内容是否真的支持那句话。','如果不同来源说法不一，不要急着选顺耳的。记录分歧、继续询问老师或专业人士，也是一种负责任的答案。'],
+    question:'核对“某动物只生活在一个国家”时，哪种做法更可靠？',
+    options:['只看 AI 有没有加感叹号','查动物研究机构等可靠来源并互相对照','把同一句话连续问十遍'], answer:1,
+  },
+  {
+    id:'recommendation-algorithms', category:'judge', icon:'🎯', title:'推荐算法为什么懂我？',
+    summary:'推荐系统会根据点击、停留和相似用户的行为，猜测你下一次可能喜欢什么。',
+    body:['你看完一段视频、跳过一首歌或搜索一个词，都可能成为推荐系统的线索。它用这些行为寻找相似规律。','推荐是预测，不是真的知道你的全部想法。它也可能不断推送同一类内容，让你误以为大家都在看这些。','偶尔主动搜索不同观点、关闭不感兴趣的推荐，并控制使用时间，可以让选择权更多地回到自己手里。'],
+    question:'为什么短视频平台常推荐相似内容？',
+    options:['它读取了人的全部心思','它根据过去的行为预测可能喜欢什么','所有人看到的内容完全一样'], answer:1,
+  },
+  {
+    id:'context-window', category:'judge', icon:'🪟', title:'AI 会一直记得我说的话吗？',
+    summary:'AI 能使用多少聊天内容，取决于产品的上下文和记忆设计，并不等于永久记住所有事情。',
+    body:['聊天时，AI 通常会参考当前对话中的一部分内容，这个可参考的范围常被叫作上下文。太早或太多的信息可能不再被带进下一次回答。','有些产品还设计了长期记忆或历史记录，但保存什么、保存多久、谁能查看，要看具体产品的说明和设置。','不要用“它上次记得”来猜隐私规则。重要约定要再次确认，个人信息则先问家长，并查看产品如何保存和删除数据。'],
+    question:'想知道一个 AI 是否长期保存聊天，应该怎么做？',
+    options:['只凭它这次记得名字来判断','查看产品说明和设置，并询问家长','默认所有内容都会永远消失'], answer:1,
+  },
+  {
+    id:'human-value', category:'judge', icon:'🤝', title:'人和 AI 各自擅长什么？',
+    summary:'AI 能快速处理信息；人能感受关系、理解处境并承担选择带来的责任。',
     body:['AI 可以快速整理大量文字、寻找规律、生成许多方案，是很有用的工具和伙伴。','人会在真实生活中感受开心、难过和在乎，也能理解一段关系对自己意味着什么。','当一个决定会影响别人时，人需要了解具体处境、倾听感受，并为最后的选择负责。AI 可以帮忙，但不能替我们承担责任。'],
     question:'朋友难过时，哪件事最需要人亲自来做？',
     options:['统计一段话里有多少个字','真诚听朋友说，并关心对方需要什么','把三十个名字按拼音排序'], answer:1,
+  },
+  {
+    id:'personal-information', category:'safe', icon:'🔐', title:'哪些信息不要随便告诉 AI？',
+    summary:'真实姓名、住址、学校、联系方式、密码和清晰人脸照，都需要谨慎保护。',
+    body:['发给在线 AI 的内容可能经过服务器处理。不同产品保存和使用数据的方式不同，所以不能把输入框当成只有自己看见的日记本。','不要发送密码、验证码、身份证件、家庭住址、学校班级、实时位置或别人的隐私。需要上传照片和作业时，先问家长或老师。','如果已经不小心发出重要隐私，不要害怕隐瞒。立刻告诉可信任的大人，一起修改密码、删除记录或联系平台。'],
+    question:'下面哪项最不适合直接发给陌生的 AI 工具？',
+    options:['“请解释彩虹为什么出现”','家庭住址和门锁密码','“给我三个故事标题”'], answer:1,
+  },
+  {
+    id:'ai-bias', category:'safe', icon:'⚖️', title:'AI 也会有偏见吗？',
+    summary:'如果数据遗漏某些人或带着旧偏见，AI 的结果也可能对一些人不公平。',
+    body:['假如识别人脸的训练照片大多来自同一类人，系统遇到其他人时可能更容易出错。这不是被影响的人做错了什么。','偏见也可能来自标签、设计目标或使用场景。即使总体准确率很高，也要看看错误是不是总落在同一群人身上。','发现不公平结果时，应记录问题、让人重新检查，并邀请不同经历的人参与设计。公平不是让每个人得到完全一样的结果。'],
+    question:'怎样更好地检查 AI 是否公平？',
+    options:['只看一个总准确率','比较它对不同人群的错误情况','相信电脑不会有偏见'], answer:1,
+  },
+  {
+    id:'deepfakes', category:'safe', icon:'🎭', title:'什么是 AI 换脸和深度伪造？',
+    summary:'生成式 AI 可以制作很像真的脸、声音和视频，但“看起来真实”不代表事情真的发生过。',
+    body:['深度伪造会学习一个人的外貌或声音特征，再生成他似乎说过或做过某件事的内容。仔细看也不一定总能找出破绽。','遇到让人震惊、害怕或马上转账的视频，先暂停，不急着转发。查原始发布者、可信新闻和当事人的正式账号。','未经允许用同学的脸制作尴尬内容会伤害别人。即使只是玩笑，也应该先获得同意，不冒充、不羞辱、不传播。'],
+    question:'看到“校长要求立刻转账”的陌生视频，第一步应该是什么？',
+    options:['马上照做','先暂停并通过其他可靠方式核实','转发给所有同学'], answer:1,
+  },
+  {
+    id:'voice-cloning-scams', category:'safe', icon:'📞', title:'熟悉的声音也可能是假的吗？',
+    summary:'AI 可以模仿一小段声音，所以电话里“很像家人”也需要用其他方式确认。',
+    body:['声音克隆会从录音中学习音色和说话方式，再生成新的语句。骗子可能用它制造“家人遇到急事”的压力。','如果电话要求保密、立刻汇款或提供验证码，先挂断，再拨打自己通讯录里原本保存的号码联系家人。','家庭还可以约定一个只有彼此知道、但不涉及真实密码的核实问题。真正关心你的人会允许你停下来确认。'],
+    question:'电话里像家人的声音突然索要验证码，怎样做更安全？',
+    options:['直接告诉对方','挂断后用原来保存的号码联系家人核实','因为声音很像就不必怀疑'], answer:1,
+  },
+  {
+    id:'chatbot-boundaries', category:'safe', icon:'💬', title:'AI 聊天很像朋友，要注意什么？',
+    summary:'AI 可以陪你谈话，但它由产品规则和数据驱动，不能替代现实中的照顾与帮助。',
+    body:['聊天机器人会使用自然、亲切的语言，让交流更顺畅。只凭它会说“我懂你”，无法确认它像真实朋友一样了解你的生活。','开心聊天没有问题，但重要关系也需要真实的人共同经历、彼此负责。不要因为 AI 要求，就疏远家人朋友、花钱或保守让你不舒服的秘密。','遇到受伤、欺凌、威胁或特别难过的事情，应尽快告诉家长、老师或其他可信任的大人。AI 可以陪你组织语言，但真人帮助很重要。'],
+    question:'遇到有人威胁你时，最重要的做法是什么？',
+    options:['只和 AI 说并永远保密','尽快告诉可信任的大人','按威胁者要求删除所有证据'], answer:1,
+  },
+  {
+    id:'copyright-credit', category:'safe', icon:'✍️', title:'用 AI 创作，要说明吗？',
+    summary:'AI 能帮忙想点子和修改作品；哪些部分由它参与，最好诚实说明并遵守任务规则。',
+    body:['不同学校、比赛和平台对 AI 的规定不一样。有的允许找灵感，有的要求标注，有的任务希望全部由自己完成。','直接交出 AI 生成的作业，可能让老师无法知道你真正学会了什么。更好的方法是理解内容、自己做选择，并记录 AI 帮了哪一步。','AI 生成内容也可能接近别人的作品。发布前要检查来源、尊重作者，不模仿在世艺术家的独特风格来冒充其作品。'],
+    question:'用 AI 帮忙完成作业后，哪种做法更负责任？',
+    options:['先了解规则，并说明 AI 帮了哪些部分','删除所有使用痕迹并说全是自己做的','不读内容就直接提交'], answer:0,
+  },
+  {
+    id:'human-ai-team', category:'create', icon:'🛠️', title:'怎样和 AI 一起创作？',
+    summary:'人提出目标、挑选方向并修改作品；AI 可以快速提供草稿、变化和反馈。',
+    body:['创作前先想清楚自己想表达什么、希望谁来看。这个方向来自你，而不是由工具替你决定。','可以请 AI 给出几种开头、颜色组合或解决方案，再比较它们，保留有用部分并亲手修改。','最后问自己：这件作品里有哪些是我的观察和选择？如果结果不符合价值或伤害别人，就应该停下来重做。'],
+    question:'人和 AI 合作创作时，人最重要的工作是什么？',
+    options:['把所有决定都交给 AI','提出目标、判断结果并负责修改','完全不看生成结果'], answer:1,
+  },
+  {
+    id:'accessibility', category:'create', icon:'🦻', title:'AI 怎样帮助不同需要的人？',
+    summary:'语音转文字、图片描述和实时字幕等工具，可以帮助更多人获取信息和表达自己。',
+    body:['听不清声音的人可能使用自动字幕，看不见图片的人可能使用图片描述，打字困难的人可能借助语音输入。','这些工具能扩大参与机会，但识别错误也可能造成误解。重要内容仍要允许人工修改，并提供不依赖 AI 的替代方式。','设计时主动询问使用者真正需要什么，比替别人猜测更重要。好的辅助工具让人拥有更多选择，而不是替人做所有决定。'],
+    question:'设计 AI 辅助工具时，哪种做法更好？',
+    options:['询问真实使用者并保留人工修改方式','只由设计者猜所有人的需要','出错后不允许修改'], answer:0,
+  },
+  {
+    id:'ai-translation', category:'create', icon:'🌐', title:'AI 翻译为什么会闹笑话？',
+    summary:'翻译不只是替换单词，还要理解语境、习惯说法和文化背景。',
+    body:['同一个词在故事、科学课和聊天里可能意思不同。AI 会根据上下文猜测，但上下文太短时就容易选错。','笑话、成语、方言和礼貌程度尤其难翻。机器给出的句子语法正确，也可能让当地人觉得奇怪。','日常了解大意可以借助 AI；医疗、法律或重要公开内容，则应该由真正懂两种语言和场景的人复核。'],
+    question:'哪种内容最需要专业人员复核 AI 翻译？',
+    options:['自己练习的一句问候','重要的医疗说明','给玩具起的昵称'], answer:1,
+  },
+  {
+    id:'robots-and-ai', category:'create', icon:'🤖', title:'机器人都装着 AI 吗？',
+    summary:'机器人是能感知或行动的机器；AI 是处理信息的方法，两者可以合作，但并不相同。',
+    body:['工厂里的机械臂可能只按固定路线重复动作，它是机器人，却不一定使用会学习的 AI。','语音助手可能使用 AI，却没有手脚和身体，因此不是通常所说的实体机器人。','自动驾驶小车会把两者结合：传感器收集周围信息，AI 帮助判断，机器再执行转弯或停车。'],
+    question:'下面哪句话正确？',
+    options:['所有 AI 都必须有金属身体','所有机器人都会自己学习','机器人和 AI 可以结合，但不是同一个概念'], answer:2,
+  },
+  {
+    id:'ai-and-environment', category:'create', icon:'🌿', title:'使用 AI 也会消耗资源吗？',
+    summary:'训练和运行大型 AI 需要计算机、电力与散热设备，制造机器也需要材料。',
+    body:['看不见的在线服务其实运行在数据中心的许多计算机上。模型越大、请求越多，通常需要的计算也越多。','数据中心需要电力并处理散热，设备制造和更新也会使用水、金属等资源。不同系统的消耗差别很大，不能只凭一次使用猜出数字。','我们可以把 AI 用在真正有帮助的任务上，避免无意义地重复生成，并支持公开能耗、提高效率和使用清洁能源的设计。'],
+    question:'关于 AI 和环境，哪句话更准确？',
+    options:['在线 AI 完全不消耗现实资源','不同 AI 的资源消耗不同，设计和使用时都应考虑效率','只要关掉屏幕，服务器就不存在了'], answer:1,
+  },
+  {
+    id:'human-centered-design', category:'create', icon:'🧑‍🤝‍🧑', title:'什么是以人为中心的 AI？',
+    summary:'AI 应该帮助人的成长与选择，并接受人的监督，而不是让人只能服从机器结果。',
+    body:['设计一个 AI 前，要先了解真正的问题和会受影响的人。能不能做，不等于应该做。','重要系统应让人知道 AI 在参与、能够提出异议，并在出错时找到负责处理的人。儿童、老人和不同能力的人都应被考虑。','孩子不只是 AI 的使用者，也可以成为有想法的共同创造者：提出需要、测试问题，并讨论怎样让技术更公平、更有帮助。'],
+    question:'哪项最符合以人为中心的 AI？',
+    options:['机器结果永远不能申诉','让受影响的人参与设计，并保留人的监督','只追求速度，不考虑谁会受影响'], answer:1,
   },
 ]);
 
@@ -824,15 +1013,71 @@ function renderParkHome(){
     </section>`;
 }
 
+function parkKnowledgeCategory(categoryId){
+  return PARK_KNOWLEDGE_CATEGORIES.find(category=>category.id===categoryId)||null;
+}
+
+function setParkKnowledgeCategory(categoryId){
+  parkEncyclopediaCategory=categoryId==='all'||parkKnowledgeCategory(categoryId)?categoryId:'all';
+  parkEncyclopediaPage=1;
+  parkOverlay.scrollTop=0;
+  renderParkEncyclopedia();
+  requestAnimationFrame(()=>{
+    const active=document.querySelector('.park-topic-button[aria-pressed="true"]');
+    if(active) active.focus();
+  });
+}
+
+function setParkEncyclopediaPage(page){
+  const filtered=parkEncyclopediaCategory==='all'
+    ?PARK_KNOWLEDGE
+    :PARK_KNOWLEDGE.filter(item=>item.category===parkEncyclopediaCategory);
+  const pageCount=Math.max(1,Math.ceil(filtered.length/PARK_ENCYCLOPEDIA_PAGE_SIZE));
+  parkEncyclopediaPage=Math.min(pageCount,Math.max(1,Number(page)||1));
+  parkOverlay.scrollTop=0;
+  renderParkEncyclopedia();
+  requestAnimationFrame(()=>{
+    const active=document.querySelector('.park-page-button[aria-current="page"]');
+    if(active) active.focus();
+  });
+}
+
 function renderParkEncyclopedia(){
   const mastered=parkMasteredIds();
-  const cards=PARK_KNOWLEDGE.map((item,index)=>`
-    <article class="park-knowledge-card ${mastered.includes(item.id)?'done':''}">
+  if(parkEncyclopediaCategory!=='all'&&!parkKnowledgeCategory(parkEncyclopediaCategory)){
+    parkEncyclopediaCategory='all';
+  }
+  const filtered=parkEncyclopediaCategory==='all'
+    ?PARK_KNOWLEDGE
+    :PARK_KNOWLEDGE.filter(item=>item.category===parkEncyclopediaCategory);
+  const pageCount=Math.max(1,Math.ceil(filtered.length/PARK_ENCYCLOPEDIA_PAGE_SIZE));
+  parkEncyclopediaPage=Math.min(pageCount,Math.max(1,parkEncyclopediaPage));
+  const start=(parkEncyclopediaPage-1)*PARK_ENCYCLOPEDIA_PAGE_SIZE;
+  const visible=filtered.slice(start,start+PARK_ENCYCLOPEDIA_PAGE_SIZE);
+  const cards=visible.map(item=>{
+    const index=PARK_KNOWLEDGE.findIndex(entry=>entry.id===item.id);
+    const category=parkKnowledgeCategory(item.category);
+    return `<article class="park-knowledge-card ${mastered.includes(item.id)?'done':''}">
       <div class="park-knowledge-meta"><span>知识卡 ${String(index+1).padStart(2,'0')}</span>${mastered.includes(item.id)?'<span class="park-done-mark">✓ 已掌握</span>':''}</div>
+      <span class="park-knowledge-category">${safeText(category&&category.icon||'📘')} ${safeText(category&&category.label||'AI 知识')}</span>
       <h2>${safeText(item.icon)} ${safeText(item.title)}</h2><p>${safeText(item.summary)}</p>
       <button class="park-action" type="button" onclick="renderParkArticle('${item.id}')">阅读 + 测验 →</button>
-    </article>`).join('');
-  parkContent.innerHTML=`<div class="park-page-head"><div><h1 id="parkTitle">AI 小百科</h1><p>不背术语，从孩子会遇见的真实问题开始。读完以后做一道题，答对的知识卡会留在“我的成长”里。</p></div><div class="park-progress">已掌握 ${mastered.length} / ${PARK_KNOWLEDGE.length}</div></div><section class="park-knowledge-grid">${cards}</section>`;
+    </article>`;
+  }).join('');
+  const filters=[{id:'all',label:'全部 24 条',icon:'📚'},...PARK_KNOWLEDGE_CATEGORIES].map(category=>`
+    <button class="park-topic-button" type="button" aria-pressed="${String(parkEncyclopediaCategory===category.id)}" onclick="setParkKnowledgeCategory('${category.id}')">${safeText(category.icon)} ${safeText(category.label)}</button>`).join('');
+  const pageButtons=Array.from({length:pageCount},(_,index)=>index+1).map(page=>`
+    <button class="park-page-button" type="button" aria-label="第 ${page} 页" ${page===parkEncyclopediaPage?'aria-current="page"':''} onclick="setParkEncyclopediaPage(${page})">${page}</button>`).join('');
+  const pagination=pageCount>1?`<nav class="park-pagination" aria-label="百科翻页">
+    <button class="park-page-button" type="button" onclick="setParkEncyclopediaPage(${parkEncyclopediaPage-1})" ${parkEncyclopediaPage===1?'disabled':''}>← 上一页</button>
+    ${pageButtons}<span class="park-page-label">第 ${parkEncyclopediaPage} / ${pageCount} 页</span>
+    <button class="park-page-button" type="button" onclick="setParkEncyclopediaPage(${parkEncyclopediaPage+1})" ${parkEncyclopediaPage===pageCount?'disabled':''}>下一页 →</button>
+  </nav>`:'';
+  const rangeEnd=Math.min(start+visible.length,filtered.length);
+  parkContent.innerHTML=`<div class="park-page-head"><div><h1 id="parkTitle">AI 小百科</h1><p>不背术语，从孩子会遇见的真实问题开始。24 张知识卡分成 4 个主题，每页只看 6 张；读完做一道题，答对后会收进“我的成长”。</p></div><div class="park-progress">已掌握 ${mastered.length} / ${PARK_KNOWLEDGE.length}</div></div>
+    <section class="park-library-toolbar" aria-label="百科主题筛选"><div class="park-topic-filter" role="group" aria-label="选择知识主题">${filters}</div><p class="park-library-summary" aria-live="polite">显示 ${start+1}–${rangeEnd}，共 ${filtered.length} 条</p></section>
+    <section class="park-knowledge-grid" aria-label="AI 知识卡">${cards}</section>${pagination}
+    <details class="park-reference-note"><summary>这些知识卡参考了什么？</summary><p>内容由橙橙改写为儿童语言，方向参考 <a href="https://www.unesco.org/en/articles/ai-competency-framework-students" target="_blank" rel="noopener noreferrer">UNESCO 学生 AI 能力框架</a>、<a href="https://www.unicef.org/innocenti/reports/policy-guidance-ai-children" target="_blank" rel="noopener noreferrer">UNICEF 儿童与 AI 指引</a>、<a href="https://raise.mit.edu/" target="_blank" rel="noopener noreferrer">MIT RAISE</a> 和 <a href="https://www.commonsense.org/education/collections/ai-literacy-lessons-for-grades-6-12" target="_blank" rel="noopener noreferrer">Common Sense Education</a>。它们不是原文翻译；重要事实仍应继续查证。</p></details>`;
 }
 
 function renderParkArticle(id){
@@ -841,11 +1086,21 @@ function renderParkArticle(id){
   setParkActivePage('encyclopedia');
   parkOverlay.scrollTop=0;
   const mastered=parkMasteredIds().includes(item.id);
+  const category=parkKnowledgeCategory(item.category);
+  const globalIndex=PARK_KNOWLEDGE.findIndex(entry=>entry.id===item.id);
+  let navigationItems=parkEncyclopediaCategory==='all'
+    ?PARK_KNOWLEDGE
+    :PARK_KNOWLEDGE.filter(entry=>entry.category===parkEncyclopediaCategory);
+  if(!navigationItems.some(entry=>entry.id===item.id)) navigationItems=PARK_KNOWLEDGE;
+  const navigationIndex=navigationItems.findIndex(entry=>entry.id===item.id);
+  const previous=navigationIndex>0?navigationItems[navigationIndex-1]:null;
+  const next=navigationIndex<navigationItems.length-1?navigationItems[navigationIndex+1]:null;
   parkContent.innerHTML=`<article class="park-article">
-    <button class="park-back" type="button" onclick="renderParkPage('encyclopedia')">← 返回小百科</button>
-    <div class="park-article-card"><div class="park-article-icon">${safeText(item.icon)}</div><h1 id="parkTitle">${safeText(item.title)}</h1><p class="park-article-summary">${safeText(item.summary)}</p>
+    <button class="park-back" type="button" onclick="renderParkEncyclopedia()">← 返回小百科</button>
+    <div class="park-article-card"><div class="park-article-icon">${safeText(item.icon)}</div><div class="park-article-meta"><span>${safeText(category&&category.icon||'📘')} ${safeText(category&&category.label||'AI 知识')}</span><span>知识卡 ${String(globalIndex+1).padStart(2,'0')} / ${PARK_KNOWLEDGE.length}</span></div><h1 id="parkTitle">${safeText(item.title)}</h1><p class="park-article-summary">${safeText(item.summary)}</p>
       <div class="park-article-body">${item.body.map(text=>`<p>${safeText(text)}</p>`).join('')}</div>
       <section class="park-quiz"><h2>🧠 想一想：${safeText(item.question)}</h2><div class="park-quiz-options">${item.options.map((option,index)=>`<button class="park-quiz-option ${mastered&&index===item.answer?'correct':''}" type="button" onclick="answerParkQuiz('${item.id}',${index},this)" ${mastered?'disabled':''}>${safeText(option)}</button>`).join('')}</div><p class="park-quiz-feedback" id="parkQuizFeedback" aria-live="polite">${mastered?'✓ 你已经掌握了这个知识点。':'选择一个你认为最合适的答案。'}</p></section>
+      <nav class="park-article-navigation" aria-label="继续阅读">${previous?`<button class="park-action" type="button" onclick="renderParkArticle('${previous.id}')">← ${safeText(previous.title)}</button>`:'<button class="park-action" type="button" disabled>已经是本组第一篇</button>'}${next?`<button class="park-action" type="button" onclick="renderParkArticle('${next.id}')">${safeText(next.title)} →</button>`:'<button class="park-action" type="button" disabled>已经是本组最后一篇</button>'}</nav>
     </div></article>`;
 }
 
@@ -855,7 +1110,7 @@ function answerParkQuiz(id,choice,button){
   if(!item||!feedback) return;
   if(choice!==item.answer){
     button.classList.add('incorrect');
-    feedback.textContent='再想一想：哪一个答案说的是 AI 真正用来学习或判断的方法？';
+    feedback.textContent='再读一遍上面的内容：哪一个选择更准确、更安全或更负责任？';
     return;
   }
   const mastered=parkMasteredIds();

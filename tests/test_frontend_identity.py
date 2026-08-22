@@ -1,4 +1,6 @@
+import re
 import unittest
+from collections import Counter
 from pathlib import Path
 
 
@@ -56,6 +58,55 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertNotIn("setTimeout(home", child_entry)
         self.assertIn("💬 和橙橙聊聊", self.html)
         self.assertIn("onclick=\"launchParkChat('chat')\"", self.html)
+
+    def test_ai_encyclopedia_has_twenty_four_balanced_knowledge_cards(self):
+        knowledge = self.html.split(
+            "const PARK_KNOWLEDGE = Object.freeze([", 1
+        )[1].split("]);", 1)[0]
+        entries = re.findall(
+            r"\bid:'([^']+)', category:'([^']+)', icon:'[^']+', title:'([^']+)'",
+            knowledge,
+        )
+        self.assertEqual(24, len(entries))
+        self.assertEqual(24, len({entry[0] for entry in entries}))
+        self.assertEqual(
+            {"how": 6, "judge": 6, "safe": 6, "create": 6},
+            dict(Counter(entry[1] for entry in entries)),
+        )
+        for topic in (
+            "什么是人工智能",
+            "怎样核对 AI 的答案",
+            "什么是 AI 换脸和深度伪造",
+            "什么是以人为中心的 AI",
+        ):
+            self.assertIn(topic, knowledge)
+
+    def test_ai_encyclopedia_filters_and_paginates_six_cards_at_a_time(self):
+        encyclopedia = self.html.split("function renderParkEncyclopedia(){", 1)[
+            1
+        ].split("function renderParkArticle", 1)[0]
+        self.assertIn("const PARK_ENCYCLOPEDIA_PAGE_SIZE = 6", self.html)
+        self.assertIn(
+            "filtered.slice(start,start+PARK_ENCYCLOPEDIA_PAGE_SIZE)",
+            encyclopedia,
+        )
+        self.assertIn("setParkKnowledgeCategory", self.html)
+        self.assertIn("setParkEncyclopediaPage", self.html)
+        self.assertIn('class="park-topic-filter"', encyclopedia)
+        self.assertIn('class="park-pagination"', encyclopedia)
+        self.assertIn('aria-label="百科翻页"', encyclopedia)
+        self.assertIn("24 张知识卡分成 4 个主题，每页只看 6 张", encyclopedia)
+        self.assertIn(".park-topic-filter { flex-wrap:nowrap; overflow-x:auto", self.html)
+
+    def test_ai_encyclopedia_articles_keep_navigation_and_references(self):
+        article = self.html.split("function renderParkArticle(id){", 1)[1].split(
+            "function answerParkQuiz", 1
+        )[0]
+        self.assertIn('class="park-article-meta"', article)
+        self.assertIn('class="park-article-navigation"', article)
+        self.assertIn("renderParkEncyclopedia()", article)
+        for source in ("UNESCO", "UNICEF", "MIT RAISE", "Common Sense Education"):
+            self.assertIn(source, self.html)
 
     def test_parent_panel_reads_only_agent_memory_and_safety_endpoints(self):
         dashboard = self.html.split("async function showParentDashboard", 1)[1].split(
