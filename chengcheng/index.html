@@ -102,7 +102,7 @@
   .app-header-actions { min-width:0; display:flex; align-items:center; gap:var(--space-sm); margin-inline-start:auto; }
   .app-brand { display:flex; align-items:center; gap:var(--space-xs); font-family:var(--font-display); font-size:var(--text-lg); font-weight:800; }
   .app-brand-mark { width:1.75rem; height:1.75rem; display:grid; place-items:center; border-radius:var(--radius-control); background:var(--color-accent); color:var(--color-accent-ink); font-family:var(--font-label); font-size:var(--text-sm); }
-  .app-status { display:flex; align-items:center; gap:var(--space-xs); margin-inline-start:var(--space-lg); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
+  .app-status { display:none; align-items:center; gap:var(--space-xs); margin-inline-start:var(--space-lg); color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); }
   .app-status::before { content:""; width:var(--space-xs); height:var(--space-xs); border-radius:var(--radius-round); background:var(--color-secondary); }
   .profile-bar { min-width:0; height:3rem; display:flex; align-items:center; gap:var(--space-xs); padding:var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-sm); border:var(--rule-hairline) solid var(--color-rule); border-radius:var(--radius-round); background:var(--color-surface); color:var(--color-ink); }
   #profileAvatar { position:relative; width:2rem; height:2rem; display:grid; place-items:center; overflow:hidden; flex:0 0 2rem; border-radius:var(--radius-round); background:var(--color-accent-soft); }
@@ -275,7 +275,7 @@
   body.quest-mode .tap-hint { display:none; }
 
   /* 从果果 AI 乐园移植的探索导航；独立覆盖层，不介入橙橙核心流程 */
-  .park-launcher { min-height:2.625rem; display:inline-flex; align-items:center; gap:var(--space-xs); flex:0 0 auto; border:2px solid color-mix(in oklch,var(--color-accent) 72%,white); border-radius:var(--radius-round); padding:var(--space-xs) var(--space-md); background:var(--color-accent-soft); color:var(--color-ink); font-family:"WenQuanYi Zen Hei","PingFang SC","Microsoft YaHei",sans-serif; font-size:var(--text-sm); font-weight:800; cursor:pointer; box-shadow:0 .35rem .9rem color-mix(in oklch,var(--color-accent) 18%,transparent); transition:transform var(--dur-short) var(--ease-out),background var(--dur-micro) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
+  .park-launcher { min-height:2.625rem; display:inline-flex; align-items:center; justify-content:center; gap:var(--space-xs); flex:0 0 auto; border:2px solid color-mix(in oklch,var(--color-accent) 72%,white); border-radius:var(--radius-round); padding:var(--space-xs) var(--space-md); background:var(--color-accent-soft); color:var(--color-ink); font-family:"WenQuanYi Zen Hei","PingFang SC","Microsoft YaHei",sans-serif; font-size:var(--text-sm); font-weight:800; cursor:pointer; box-shadow:0 .35rem .9rem color-mix(in oklch,var(--color-accent) 18%,transparent); transition:transform var(--dur-short) var(--ease-out),background var(--dur-micro) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
   .park-launcher:hover { transform:translateY(-2px) scale(1.02); background:var(--color-surface); box-shadow:0 .55rem 1.2rem color-mix(in oklch,var(--color-accent) 24%,transparent); }
   .park-launcher:active { transform:scale(.96); }
   .park-overlay { --font-body:"WenQuanYi Zen Hei","PingFang SC","Microsoft YaHei",system-ui,sans-serif; --park-orange:oklch(63% .17 55); --park-violet:oklch(58% .14 300); --park-sky:oklch(63% .12 225); --park-rose:oklch(65% .14 20); --park-green:oklch(57% .11 158); position:fixed; inset:0; z-index:calc(var(--z-sticky) + 50); overflow-y:auto; overscroll-behavior:contain; background:radial-gradient(circle at 8% 8%,oklch(91% .065 70 / .78),transparent 26rem),radial-gradient(circle at 92% 16%,oklch(92% .045 230 / .72),transparent 28rem),radial-gradient(circle at 80% 86%,oklch(93% .04 315 / .62),transparent 24rem),var(--color-paper-2); font-family:var(--font-body); }
@@ -305,7 +305,8 @@
   .park-action:disabled { opacity:.48; cursor:not-allowed; transform:none; box-shadow:none; }
   .park-action.primary { border-color:color-mix(in oklch,var(--color-accent) 78%,white); background:linear-gradient(145deg,var(--color-accent),oklch(62% .17 62)); color:var(--color-accent-ink); }
   .park-action.secondary { border-color:color-mix(in oklch,var(--color-secondary) 34%,white); background:color-mix(in oklch,var(--color-secondary-soft) 80%,white); }
-  .park-action.chat { border-color:color-mix(in oklch,var(--park-violet) 28%,white); background:color-mix(in oklch,var(--park-violet) 10%,white); color:color-mix(in oklch,var(--park-violet) 78%,var(--color-ink)); }
+  .park-action.chat, .park-action.secondary { border-color:color-mix(in oklch,var(--color-accent) 24%,white); background:color-mix(in oklch,var(--color-accent) 12%,white); color:color-mix(in oklch,var(--color-accent) 32%,var(--color-ink)); }
+  .park-action.chat:hover, .park-action.secondary:hover { border-color:color-mix(in oklch,var(--color-accent) 40%,white); background:color-mix(in oklch,var(--color-accent) 18%,white); }
   .park-hero-visual { position:relative; min-height:20rem; display:grid; place-items:center; }
   .park-mascot-halo { position:absolute; width:min(100%,20rem); aspect-ratio:1; border-radius:42% 58% 54% 46% / 46% 42% 58% 54%; background:linear-gradient(145deg,oklch(91% .085 70),oklch(91% .055 300)); animation:parkHalo 9s ease-in-out infinite alternate; }
   .park-mascot { position:relative; z-index:1; width:min(78%,17rem); aspect-ratio:1; border:5px solid color-mix(in oklch,white 88%,transparent); border-radius:2.5rem; object-fit:cover; box-shadow:0 1.25rem 2.5rem color-mix(in oklch,var(--color-accent) 22%,transparent); animation:parkFloat 4.5s ease-in-out infinite; }
@@ -320,7 +321,7 @@
   .park-section-heading h2 { font-family:var(--font-body); font-size:clamp(var(--text-xl),4vw,var(--text-2xl)); font-weight:900; letter-spacing:-.05em; text-wrap:balance; }
   .park-section-heading p { color:var(--color-muted); font-size:var(--text-sm); }
   .park-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--space-md); }
-  .park-card { --park-card-bg:var(--color-surface); --park-card-accent:var(--color-accent); min-width:0; min-height:14.5rem; display:flex; flex-direction:column; align-items:flex-start; overflow:hidden; border:3px solid color-mix(in oklch,white 92%,var(--park-card-accent)); border-radius:1.75rem; padding:var(--space-lg); background:var(--park-card-bg); color:var(--color-ink); text-align:start; cursor:pointer; box-shadow:0 .9rem 2rem color-mix(in oklch,var(--park-card-accent) 14%,transparent); transition:transform 300ms var(--ease-out),box-shadow 300ms var(--ease-out); animation:parkCardIn 480ms var(--ease-out) both; }
+  .park-card { --park-card-bg:var(--color-surface); --park-card-accent:var(--color-accent); min-width:0; min-height:14.5rem; display:flex; flex-direction:column; align-items:center; overflow:hidden; border:3px solid color-mix(in oklch,white 92%,var(--park-card-accent)); border-radius:1.75rem; padding:var(--space-lg); background:var(--park-card-bg); color:var(--color-ink); text-align:center; cursor:pointer; box-shadow:0 .9rem 2rem color-mix(in oklch,var(--park-card-accent) 14%,transparent); transition:transform 300ms var(--ease-out),box-shadow 300ms var(--ease-out); animation:parkCardIn 480ms var(--ease-out) both; }
   .park-card:nth-child(2) { animation-delay:50ms; }
   .park-card:nth-child(3) { animation-delay:100ms; }
   .park-card:nth-child(4) { animation-delay:150ms; }
@@ -498,8 +499,7 @@
   }
   @media (max-width:340px) {
     .app-brand { font-size:var(--text-md); }
-    .park-launcher { padding-inline:var(--space-xs); }
-    .park-launcher span:last-child { display:none; }
+    .park-launcher { padding-inline:var(--space-sm); }
     .profile-bar-name { display:none; }
     .companion-row, body.quest-mode .companion-row { grid-template-columns:4.75rem minmax(0,1fr); gap:var(--space-xs); }
     .buddy img, body.quest-mode .buddy img { width:4.75rem; }
@@ -560,13 +560,16 @@
   z-index:0;
 }
 .stage > * { position:relative; z-index:1; }
-.experience-bar { width:min(100%,64rem); display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--space-md); margin-inline:auto; border:2px solid white; border-radius:1.6rem; padding:var(--space-md) var(--space-lg); background:color-mix(in oklch,var(--color-surface) 88%,transparent); box-shadow:0 .75rem 2rem color-mix(in oklch,var(--color-accent) 10%,transparent); backdrop-filter:blur(12px); }
-.experience-bar__icon { width:3.25rem; height:3.25rem; display:grid; place-items:center; border-radius:1.1rem; background:var(--color-accent-soft); font-size:var(--text-xl); box-shadow:inset 0 1px 0 white; }
-.experience-bar__eyebrow { color:var(--color-accent); font-family:var(--font-label); font-size:var(--text-xs); font-weight:850; letter-spacing:.08em; }
-.experience-bar h1 { margin-block:.12rem; font-family:var(--font-body); font-size:clamp(var(--text-lg),3vw,var(--text-xl)); font-weight:900; letter-spacing:-.035em; line-height:1.15; }
-.experience-bar__subtitle { max-width:58ch; color:var(--color-ink-2); font-size:var(--text-sm); line-height:1.5; text-wrap:pretty; }
-.experience-bar__back { min-height:2.75rem; border:2px solid white; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-md); background:var(--color-paper); color:var(--color-ink); font-weight:800; cursor:pointer; box-shadow:0 .3rem .8rem color-mix(in oklch,var(--color-accent) 9%,transparent); transition:transform var(--dur-micro) var(--ease-out),background var(--dur-short) var(--ease-out); }
-.experience-bar__back:hover { transform:translateY(-2px); background:var(--color-accent-soft); }
+.experience-bar { width:min(100%,64rem); display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center; gap:var(--space-sm); margin-inline:auto; border:2px solid white; border-radius:1.25rem; padding:var(--space-xs) var(--space-sm) var(--space-xs) var(--space-md); background:color-mix(in oklch,var(--color-surface) 88%,transparent); box-shadow:0 .55rem 1.4rem color-mix(in oklch,var(--color-accent) 9%,transparent); backdrop-filter:blur(12px); }
+.experience-bar__icon { width:2.5rem; height:2.5rem; display:grid; place-items:center; border-radius:.9rem; background:var(--color-accent-soft); font-size:var(--text-lg); box-shadow:inset 0 1px 0 white; }
+.experience-bar__eyebrow { display:none; color:var(--color-accent); font-family:var(--font-label); font-size:var(--text-xs); font-weight:850; letter-spacing:.08em; }
+.experience-bar h1 { font-family:var(--font-body); font-size:clamp(var(--text-md),2.4vw,var(--text-lg)); font-weight:900; letter-spacing:-.035em; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.experience-bar__subtitle { display:none; }
+.experience-bar__turn { display:none; align-items:center; gap:var(--space-xs); padding-inline:var(--space-xs); border-inline-start:1px solid color-mix(in oklch,var(--color-ink) 12%,transparent); color:var(--color-ink-2); font-size:var(--text-sm); font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.experience-bar__turn::before { content:""; width:.4rem; height:.4rem; border-radius:50%; background:var(--color-accent); flex:0 0 auto; }
+.experience-bar__back { min-height:2.5rem; display:inline-flex; align-items:center; gap:.3rem; border:2px solid white; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-sm); background:var(--color-paper); color:var(--color-ink); font-weight:800; font-size:var(--text-sm); cursor:pointer; box-shadow:0 .25rem .65rem color-mix(in oklch,var(--color-accent) 9%,transparent); transition:transform var(--dur-micro) var(--ease-out),background var(--dur-short) var(--ease-out); }
+.experience-bar__back:hover { transform:translateY(-1px); background:var(--color-accent-soft); }
+body.quest-mode .experience-bar__turn { display:inline-flex; }
 body.quest-mode .experience-bar__icon { background:color-mix(in oklch,var(--park-sky,oklch(63% .12 225)) 16%,white); }
 .companion-row { width:min(100%,58rem); grid-template-columns:minmax(7.5rem,10rem) minmax(0,1fr); align-items:center; gap:clamp(var(--space-lg),4vw,var(--space-xl)); flex:0 0 auto; min-height:0; max-height:none; margin:var(--space-sm) auto 0; }
 body.quest-mode .companion-row { width:min(100%,64rem); grid-template-columns:8rem minmax(0,1fr); }
@@ -588,22 +591,28 @@ body.quest-mode .bubble { min-height:8rem; background:color-mix(in oklch,var(--c
 .starter-prompts__title { grid-column:1/-1; color:var(--color-muted); font-family:var(--font-label); font-size:var(--text-xs); font-weight:750; }
 .starter-chip { min-width:0; min-height:3.25rem; display:flex; align-items:center; border:2px solid white; border-radius:1rem; padding:var(--space-xs) var(--space-sm); background:color-mix(in oklch,var(--color-surface) 84%,transparent); color:var(--color-ink-2); font-family:inherit; font-size:var(--text-sm); font-weight:750; line-height:1.35; text-align:start; white-space:normal; cursor:pointer; box-shadow:0 .35rem .9rem color-mix(in oklch,var(--color-accent) 7%,transparent); transition:transform var(--dur-micro) var(--ease-out),border-color var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out); }
 .starter-chip:hover { transform:translateY(-2px); border-color:color-mix(in oklch,var(--color-accent) 55%,white); background:var(--color-accent-soft); color:var(--color-ink); }
-.quest-world { position:relative; z-index:1; width:min(100%,64rem); display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--space-sm); margin:0 auto; border:2px solid white; border-radius:1.35rem; padding:var(--space-sm) var(--space-md); background:color-mix(in oklch,oklch(94% .038 225) 88%,var(--color-surface)); box-shadow:0 .55rem 1.4rem color-mix(in oklch,oklch(63% .12 225) 11%,transparent); backdrop-filter:blur(12px); }
-.quest-world__marker { width:2.75rem; height:2.75rem; display:grid; place-items:center; border-radius:1rem; background:color-mix(in oklch,oklch(63% .12 225) 16%,white); font-size:var(--text-lg); }
-.quest-world__copy { min-width:0; display:grid; gap:.15rem; }
-.quest-world__label { color:color-mix(in oklch,oklch(56% .12 225) 82%,var(--color-ink)); font-family:var(--font-label); font-size:var(--text-xs); font-weight:850; letter-spacing:.08em; }
-.quest-world__turn { overflow:hidden; color:var(--color-ink); font-size:var(--text-md); font-weight:850; font-variant-numeric:tabular-nums; text-overflow:ellipsis; white-space:nowrap; }
-.quest-world__exit { min-height:2.5rem; border:0; border-radius:var(--radius-round); padding:var(--space-xs) var(--space-sm); background:var(--color-surface); color:var(--color-ink-2); font-weight:750; cursor:pointer; }
-body:not(.quest-mode) .quest-world { display:none; }
+/* legacy quest-world elements kept off-canvas; merged into experience-bar above */
+.quest-world { display:none; }
 
 /* 选择项变成探索任务卡，而不是普通表单行 */
 .choices,body.quest-mode .choices { width:min(100%,58rem); max-width:none; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-sm); margin:0 auto; padding-inline-start:clamp(0rem,14vw,10rem); }
 body.quest-mode .choices { width:min(100%,64rem); padding-inline-start:9rem; }
-.choices .choice,body.quest-mode .choices>.choice { width:100%; min-width:0; min-height:4rem; align-self:stretch; display:grid; grid-template-columns:2rem minmax(0,1fr) auto; align-items:center; gap:var(--space-sm); margin:0; border:2px solid white; border-radius:1.25rem; padding:var(--space-sm) var(--space-md) !important; background:color-mix(in oklch,var(--color-surface) 88%,transparent); color:var(--color-ink-2); font-size:var(--text-base); font-weight:750; line-height:1.45; text-align:start; white-space:normal; cursor:pointer; box-shadow:0 .5rem 1.2rem color-mix(in oklch,var(--color-accent) 8%,transparent); transition:transform var(--dur-short) var(--ease-out),border-color var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
-.choices .choice::before { content:"›"; width:2rem; height:2rem; display:grid; place-items:center; float:none; border-radius:.75rem; background:var(--color-paper-2); color:var(--color-accent); font-size:var(--text-md); font-weight:850; transition:transform var(--dur-micro) var(--ease-out),background var(--dur-short) var(--ease-out); }
-.choices .choice::after { content:"→"; float:none; color:var(--color-accent); }
-.choices .choice:hover { transform:translateY(-3px); border-color:color-mix(in oklch,var(--color-accent) 55%,white); background:var(--color-accent-soft); color:var(--color-ink); box-shadow:0 .8rem 1.5rem color-mix(in oklch,var(--color-accent) 14%,transparent); }
-.choices .choice:hover::before { transform:rotate(-4deg) scale(1.06); background:var(--color-accent); color:var(--color-accent-ink); }
+.choices .choice,body.quest-mode .choices>.choice { width:100%; min-width:0; min-height:4.25rem; align-self:stretch; display:grid; grid-template-columns:3.25rem minmax(0,1fr) auto; align-items:center; gap:var(--space-md); margin:0; border:2px solid white; border-radius:1.25rem; padding:var(--space-sm) var(--space-md) !important; background:color-mix(in oklch,var(--color-surface) 90%,transparent); color:var(--color-ink); font-size:var(--text-base); font-weight:800; line-height:1.4; text-align:center; white-space:normal; cursor:pointer; box-shadow:0 .55rem 1.4rem color-mix(in oklch,var(--color-accent) 9%,transparent); transition:transform var(--dur-short) var(--ease-out),border-color var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out),box-shadow var(--dur-short) var(--ease-out); }
+.choices .choice.has-desc { grid-template-rows:auto auto; }
+.choices .choice::before, .choices .choice::after { display:none; }
+.choices .choice.choice-no-icon { display:flex; align-items:center; justify-content:center; }
+/* 选择器不依赖 :has：无图标选项的正文跨满卡片，避免中文被挤成竖排。 */
+.choices .choice.choice-no-icon .choice-body { grid-column:1 / -1 !important; width:100%; min-width:0; justify-self:stretch; }
+.choices .choice.choice-no-icon .choice-title { display:block; width:100%; text-align:center; overflow-wrap:break-word; word-break:normal; }
+.choices .choice .choice-icon { width:3.25rem; height:3.25rem; display:grid; place-items:center; border-radius:1rem; background:var(--color-accent-soft); font-size:var(--text-xl); box-shadow:inset 0 1px 0 white; transition:transform var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out); grid-row:1 / span 2; align-self:center; }
+.choices .choice .choice-body { display:flex; flex-direction:column; gap:.2rem; min-width:0; grid-column:2; grid-row:1 / span 2; }
+.choices .choice .choice-title { color:var(--color-ink); font-size:var(--text-base); font-weight:850; letter-spacing:-.01em; }
+.choices .choice .choice-desc { display:none; color:var(--color-ink-2); font-size:var(--text-sm); font-weight:600; line-height:1.45; opacity:.85; }
+.choices .choice.has-desc .choice-desc { display:block; }
+.choices .choice .choice-arrow { width:1.75rem; height:1.75rem; display:grid; place-items:center; border-radius:50%; background:var(--color-paper-2); color:var(--color-accent); font-size:var(--text-md); font-weight:850; transition:transform var(--dur-short) var(--ease-out),background var(--dur-short) var(--ease-out); grid-row:1 / span 2; align-self:center; }
+.choices .choice:hover { transform:translateY(-3px); border-color:color-mix(in oklch,var(--color-accent) 55%,white); background:var(--color-accent-soft); color:var(--color-ink); box-shadow:0 .9rem 1.8rem color-mix(in oklch,var(--color-accent) 16%,transparent); }
+.choices .choice:hover .choice-icon { transform:rotate(-5deg) scale(1.06); background:var(--color-accent); color:var(--color-accent-ink); }
+.choices .choice:hover .choice-arrow { transform:translateX(2px); background:var(--color-accent); color:var(--color-accent-ink); }
 .choices .choice.primary { border-color:color-mix(in oklch,var(--color-accent) 68%,white); background:color-mix(in oklch,var(--color-accent-soft) 78%,white); }
 .choices>.feed-area,.choices>.quest-input-area { grid-column:1/-1; width:100%; max-width:none; }
 .feed-zone { min-height:6rem; border:3px dashed color-mix(in oklch,var(--color-accent) 34%,white); border-radius:1.4rem; background:color-mix(in oklch,var(--color-surface) 82%,transparent); }
@@ -628,33 +637,30 @@ body.quest-mode .choices { width:min(100%,64rem); padding-inline-start:9rem; }
 .app-brand-mark { background:linear-gradient(145deg,var(--color-accent),oklch(62% .17 62)) !important; color:var(--color-accent-ink) !important; font-weight:800 !important; box-shadow:0 .25rem .6rem color-mix(in oklch,var(--color-accent) 20%,transparent); }
 @media (max-width:600px) {
   .stage { gap:var(--space-sm); padding:calc(4rem + var(--space-md)) var(--space-sm) var(--space-md) !important; border-radius:0 0 1.5rem 1.5rem; }
-  .experience-bar { grid-template-columns:auto minmax(0,1fr) auto; gap:var(--space-xs); border-radius:1.25rem; padding:var(--space-sm); }
-  .experience-bar__icon { width:2.75rem; height:2.75rem; border-radius:.9rem; font-size:var(--text-lg); }
-  .experience-bar h1 { font-size:var(--text-md); }
-  .experience-bar__subtitle { font-size:var(--text-xs); }
-  .experience-bar__back { min-height:2.5rem; padding-inline:var(--space-sm); font-size:var(--text-sm); }
+  .experience-bar { grid-template-columns:auto minmax(0,1fr) auto auto; gap:var(--space-xs); padding:var(--space-xs) var(--space-xs) var(--space-xs) var(--space-sm); }
+  .experience-bar__icon { width:2.25rem; height:2.25rem; border-radius:.75rem; font-size:var(--text-md); }
+  .experience-bar h1 { font-size:var(--text-sm); max-width:5.5rem; }
+  .experience-bar__turn { font-size:var(--text-xs); max-width:9rem; }
+  .experience-bar__back { padding-inline:var(--space-xs); font-size:var(--text-xs); }
   .companion-row,body.quest-mode .companion-row { width:100%; grid-template-columns:5.25rem minmax(0,1fr); gap:var(--space-sm); margin-block-start:var(--space-xs); }
   .buddy,body.quest-mode .buddy { width:5.25rem !important; }
   .buddy::before { inset:-.35rem; }
   .buddy img { border-width:3px !important; border-radius:1.5rem !important; }
   .bubble,body.quest-mode .bubble { min-height:0; padding:var(--space-md) !important; padding-block-end:calc(var(--space-xl) + var(--space-xs)) !important; border-radius:1.35rem !important; font-size:var(--text-base); }
   .bubble .bubble-title { margin-block-end:var(--space-xs); }
-  .quest-world { grid-template-columns:auto minmax(0,1fr) auto; padding:var(--space-xs) var(--space-sm); }
-  .quest-world__marker { width:2.35rem; height:2.35rem; border-radius:.8rem; font-size:var(--text-md); }
-  .quest-world__turn { font-size:var(--text-sm); }
-  .quest-world__exit { padding-inline:var(--space-xs); font-size:var(--text-xs); }
   .choices,body.quest-mode .choices { width:100%; grid-template-columns:1fr; gap:var(--space-xs); padding-inline-start:0; }
-  .choices .choice,body.quest-mode .choices>.choice { min-height:3.5rem; border-radius:1rem; padding:var(--space-xs) var(--space-sm) !important; font-size:var(--text-sm); }
+  .choices .choice,body.quest-mode .choices>.choice { min-height:3.75rem; border-radius:1rem; padding:var(--space-xs) var(--space-sm) !important; font-size:var(--text-sm); gap:var(--space-sm); }
+  .choices .choice .choice-icon { width:2.5rem; height:2.5rem; border-radius:.75rem; font-size:var(--text-lg); }
+  .choices .choice .choice-arrow { width:1.5rem; height:1.5rem; font-size:var(--text-sm); }
+  .choices .choice .choice-desc { font-size:var(--text-xs); }
   .starter-prompts { width:100%; display:flex; flex-wrap:nowrap; gap:var(--space-xs); overflow-x:auto; overscroll-behavior-inline:contain; padding-block-end:var(--space-xs); scrollbar-width:thin; }
   .starter-prompts__title { flex:0 0 100%; display:none; }
   .starter-chip { flex:0 0 auto; width:min(72vw,15rem); min-height:3rem; font-size:var(--text-xs); }
   .tap-hint { width:100%; padding-inline-start:0; }
   .input-area { width:calc(100% - var(--space-md)); border-radius:1.25rem; padding:var(--space-xs); }
 }
-@media (max-width:340px) {
-  .experience-bar__subtitle { display:none; }
+@media (max-width:480px) {
   .experience-bar__back span { display:none; }
-  .quest-world__exit span { display:none; }
 }
 </style>
 </head>
@@ -669,7 +675,7 @@ body.quest-mode .choices { width:min(100%,64rem); padding-inline-start:9rem; }
   <div class="app-brand"><span class="app-brand-mark">C</span><span>橙橙</span></div>
   <div class="app-status">AI 启蒙教育已连接</div>
   <div class="app-header-actions">
-    <button class="park-launcher" type="button" onclick="openPark()" aria-haspopup="dialog"><span>✦</span><span>探索乐园</span></button>
+    <button class="park-launcher" type="button" onclick="openPark()" aria-haspopup="dialog"><span>探索乐园</span></button>
     <div class="profile-bar" id="profileBar">
       <span id="profileAvatar">🙂</span><span class="profile-bar-name" id="profileName"></span>
       <button type="button" onclick="switchProfile()" title="切换使用者" aria-label="切换使用者">↔</button>
@@ -679,7 +685,8 @@ body.quest-mode .choices { width:min(100%,64rem); padding-inline-start:9rem; }
 <div class="stage" id="stage">
   <section class="experience-bar" aria-labelledby="experienceTitle">
     <span class="experience-bar__icon" id="experienceIcon">💬</span>
-    <div><p class="experience-bar__eyebrow" id="experienceEyebrow">AI 聊天角</p><h1 id="experienceTitle">和橙橙聊聊</h1><p class="experience-bar__subtitle" id="experienceSubtitle">把好奇、心情和脑袋里的新点子都带来，我们一起把它说清楚。</p></div>
+    <h1 id="experienceTitle">和橙橙聊聊</h1>
+    <span class="experience-bar__turn" id="experienceTurn" hidden></span>
     <button class="experience-bar__back" type="button" onclick="openPark('home')">✦ <span>返回乐园</span></button>
   </section>
   <div class="quest-world" id="questWorld" aria-live="polite">
@@ -744,10 +751,8 @@ const buddy = document.getElementById('buddy');
 const bubble = document.getElementById('bubble');
 const stage = document.getElementById('stage');
 const experienceIcon = document.getElementById('experienceIcon');
-const experienceEyebrow = document.getElementById('experienceEyebrow');
 const experienceTitle = document.getElementById('experienceTitle');
-const experienceSubtitle = document.getElementById('experienceSubtitle');
-const questTurn = document.getElementById('questTurn');
+const experienceTurn = document.getElementById('experienceTurn');
 const starterPrompts = document.getElementById('starterPrompts');
 const sendBtn = document.querySelector('.send-btn');
 const choicesEl = document.getElementById('choices');
@@ -1132,7 +1137,6 @@ function renderParkHome(){
   parkContent.innerHTML=`
     <section class="park-hero">
       <div>
-        <span class="park-kicker">✦ 6–12 岁 · 玩着理解 AI</span>
         <h1 id="parkTitle">${name}，今天想探索什么？</h1>
         <p class="park-hero-copy">这里把游戏、聊天、创作和 AI 知识放在一张地图上。每一次探索，最后都由你来观察、判断和选择。</p>
         <div class="park-hero-actions"><button class="park-action primary" type="button" onclick="launchParkAdventure()">🗺️ 开始一次冒险</button><button class="park-action chat" type="button" onclick="launchParkChat('chat')">💬 和橙橙聊聊</button><button class="park-action secondary" type="button" onclick="renderParkPage('encyclopedia')">📖 读 AI 小百科</button></div>
@@ -1140,8 +1144,6 @@ function renderParkHome(){
       <div class="park-hero-visual" aria-label="橙橙陪你一起探索">
         <div class="park-mascot-halo"></div>
         <img class="park-mascot" src="${mascotSrc}" alt="橙橙吉祥物">
-        <span class="park-skill-chip one">👀 先观察</span>
-        <span class="park-skill-chip two">💡 你来判断</span>
       </div>
     </section>
     <section class="park-method-strip" aria-label="探索方法">
@@ -2472,8 +2474,23 @@ function renderChoices(list){
   list.forEach(c=>{
     const b=document.createElement('button');
     b.type='button';
-    b.className='choice'+(c.primary?' primary':'');
-    b.innerHTML=c.text;
+    const rawText=String(c.text||'');
+    const iconMatch = rawText.match(/^(\S+)\s+(.*)$/);
+    const hasIcon=Boolean(iconMatch);
+    b.className='choice'+(c.primary?' primary':'')+(c.desc?' has-desc':'')+(hasIcon?'':' choice-no-icon');
+    if(iconMatch && c.desc){
+      b.innerHTML = `<span class="choice-icon">${safeText(iconMatch[1])}</span><span class="choice-body"><span class="choice-title">${safeText(iconMatch[2])}</span><span class="choice-desc">${safeText(c.desc)}</span></span><span class="choice-arrow">→</span>`;
+    } else if(iconMatch){
+      b.innerHTML = `<span class="choice-icon">${safeText(iconMatch[1])}</span><span class="choice-body"><span class="choice-title">${safeText(iconMatch[2])}</span></span><span class="choice-arrow">→</span>`;
+    } else {
+      const body=document.createElement('span');
+      body.className='choice-body';
+      const title=document.createElement('span');
+      title.className='choice-title';
+      title.textContent=rawText;
+      body.appendChild(title);
+      b.appendChild(body);
+    }
     b.onclick=()=>c.fn();
     choicesEl.appendChild(b);
   });
@@ -2505,10 +2522,16 @@ function setExperienceMode(mode,options={}){
   const quest=mode==='quest';
   const draw=mode==='draw';
   experienceIcon.textContent=quest?'🗺️':draw?'🎨':'💬';
-  experienceEyebrow.textContent=quest?'问题解决冒险':draw?'AI 画画乐园':'AI 聊天角';
   experienceTitle.textContent=String(options.title||(quest?'选择一条冒险路线':draw?'把想象画出来':'和橙橙聊聊'));
-  experienceSubtitle.textContent=String(options.subtitle||(quest?'观察线索、提出问题、亲手判断，让结果回到真实世界。':draw?'说清主角、动作和环境，再一起检查画面。':'把好奇、心情和脑袋里的新点子都带来，我们一起把它说清楚。'));
-  if(questTurn&&options.turn) questTurn.textContent=String(options.turn);
+  if(experienceTurn){
+    if(quest && options.turn){
+      experienceTurn.textContent=String(options.turn);
+      experienceTurn.hidden=false;
+    } else {
+      experienceTurn.hidden=true;
+      experienceTurn.textContent='';
+    }
+  }
   if(!quest) setStarterPromptsVisible(options.showStarters!==false);
 }
 
@@ -3386,6 +3409,7 @@ async function startQuest(){
   sayQuest('今天想和我一起练什么本领？', {keep:true, choices:
     questCatalog.map((cat, i)=>({
       text:`${cat.icon} ${cat.label}`,
+      desc: cat.desc || '',
       primary:i===0,
       fn:()=>showCategoryQuests(cat),
     })).concat([{text:'🏠 先回主页', fn:home}])
@@ -3409,6 +3433,7 @@ function showCategoryQuests(cat){
   sayQuest(`<b>${cat.icon} ${cat.label}</b><br><small>${cat.desc}</small><br><br>选一个任务，我们一起出发！`, {keep:true, choices:
     themes.map((t, i)=>({
       text:`${t.icon} ${t.theme}`,
+      desc: t.desc || '',
       primary:i===0,
       fn:()=>designQuest({id:t.id, name:t.theme}),
     })).concat([
@@ -3605,9 +3630,19 @@ function renderInquiryStep(step){
 
 // ===== 积木：choice（选择）=====
 function renderChoiceStep(step){
-  sayQuest(textHtml(step.scenario), {keep:true, choices:(step.options||[]).map(opt=>({
-    text:textHtml(opt.text),
-    primary:opt.primary,
+  const options=Array.isArray(step&&step.options)
+    ? step.options.filter(opt=>opt&&String(opt.text||'').trim())
+    : [];
+  if(options.length<2){
+    sayQuest('这一站的选项没有准备好，我们重新生成一次吧。', {keep:true, choices:[
+      {text:'🔄 重新生成选项', primary:true, fn:()=>designQuest({id:activeQuest&&activeQuest.id, name:activeQuest&&activeQuest.theme})},
+      {text:'⬅️ 回去选择任务', fn:startQuest},
+    ]});
+    return;
+  }
+  sayQuest(textHtml(step.scenario), {keep:true, choices:options.map((opt,i)=>({
+    text:String(opt.text).trim(),
+    primary:i===0 || opt.primary,
     fn:()=>advanceQuest({choice:opt.option_id}),
   }))});
 }

@@ -3,7 +3,7 @@
 """橙橙后端代理：浏览器 -> 本地服务 -> deepseek-v4-pro
 冒险任务 v2：结构化选项（低门槛/流程清晰/父母可见）+ 大模型个性回应（伙伴感）。
 """
-import base64, datetime, json, os, re, requests, sys, threading, time, uuid
+import argparse, base64, datetime, json, os, re, requests, sys, threading, time, uuid
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -628,6 +628,7 @@ def quest_catalog():
                 "icon": t["report"]["star"]["icon"],
                 "background": t["background"],
                 "goal": t["goal"],
+                "desc": t["goal"],
             })
         catalog.append({
             "id": cat_id,
@@ -2008,8 +2009,20 @@ def chat_with_memory(system, history, store, child_id, max_tokens=240, safety_ov
             trace_messages.append(tool_message)
     raise RuntimeError("memory chat exceeded tool round limit")
 
-HTML = (_HERE / 'index.html').read_text(encoding='utf-8')
-TOKENS_CSS = (_HERE.parent / 'tokens.css').read_text(encoding='utf-8')
+HTML_PATH = _HERE / 'index.html'
+TOKENS_CSS_PATH = _HERE.parent / 'tokens.css'
+HTML = HTML_PATH.read_text(encoding='utf-8')
+TOKENS_CSS = TOKENS_CSS_PATH.read_text(encoding='utf-8')
+DEV_RELOAD = False
+
+
+def _web_asset(path, cached):
+    """Read frontend assets on each request only in explicit dev mode."""
+    if not DEV_RELOAD:
+        return cached
+    return path.read_text(encoding='utf-8')
+
+
 SESSIONS = {}
 _SESSION_MAX_AGE = 3600
 _SESSION_MAX_SIZE = 500
@@ -2382,15 +2395,21 @@ def _normalize_choice(raw, idx, qid):
         raise ValueError(f"step {idx} choice: options must have at least 2 items")
     options = []
     for option_idx, opt in enumerate(raw_options):
-        if not isinstance(opt, dict):
-            continue
-        text = str(opt.get("text") or "").strip()
+        # 模型有时会把选项写成字符串，或使用中文字段名；先兼容这些等价格式，
+        # 再统一成内部结构，避免有效选项被静默丢弃后造成“没有选项卡”。
+        if isinstance(opt, dict):
+            text = str(opt.get("text") or opt.get("label") or opt.get("title") or opt.get("选项") or "").strip()
+            leads_to = opt.get("leads_to", opt.get("next_step", opt.get("下一步")))
+            option_id = opt.get("option_id") or opt.get("id")
+        else:
+            text = str(opt or "").strip()
+            leads_to = None
+            option_id = None
         if not text:
             continue
-        leads_to = opt.get("leads_to")
         leads_to = str(leads_to).strip() if leads_to else None
         options.append({
-            "option_id": str(opt.get("option_id") or f"{qid}_s{idx:02d}_o{option_idx + 1:02d}"),
+            "option_id": str(option_id or f"{qid}_s{idx:02d}_o{len(options) + 1:02d}"),
             "text": text,
             "leads_to": leads_to,
         })
@@ -2703,14 +2722,14 @@ class H(BaseHTTPRequestHandler):
         elif self.path in ('/', '/index.html'):
             self._send(
                 200,
-                HTML,
+                _web_asset(HTML_PATH, HTML),
                 'text/html; charset=utf-8',
                 headers={'Cache-Control': 'no-store'},
             )
         elif self.path == '/tokens.css':
             self._send(
                 200,
-                TOKENS_CSS,
+                _web_asset(TOKENS_CSS_PATH, TOKENS_CSS),
                 'text/css; charset=utf-8',
                 headers={'Cache-Control': 'no-cache'},
             )
@@ -4241,11 +4260,17 @@ def build_block_quest_report(session):
     }
 
 if __name__ == '__main__':
-    port = int(os.environ.get('CHENGCHENG_PORT', '8899'))
+    parser = argparse.ArgumentParser(description='橙橙后端服务')
+    parser.add_argument('--dev', action='store_true', help='开发模式：每次请求重新读取前端资源')
+    parser.add_argument('--host', default=os.environ.get('CHENGCHENG_HOST', '127.0.0.1'))
+    parser.add_argument('--port', type=int, default=int(os.environ.get('CHENGCHENG_PORT', '8899')))
+    args = parser.parse_args()
+    DEV_RELOAD = args.dev or os.environ.get('CHENGCHENG_DEV_RELOAD') == '1'
+    port = args.port
     identity_store = get_identity_store()
     process_memory_jobs_async(identity_store)
     print(f"橙橙后端已启动: http://127.0.0.1:{port}")
     print(f"模型: {MODEL}")
     print(f"身份数据库: {_IDENTITY_DB_PATH} (schema v{identity_store.schema_version()})")
     print(f"任务库: {list(QUEST_THEMES.keys())} (积木DSL模式)")
-    ChengChengHTTPServer(('127.0.0.1', port), H).serve_forever()
+    ChengChengHTTPServer((args.host, port), H).serve_forever()

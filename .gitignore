@@ -13,7 +13,6 @@ chengcheng/quest_generation_log.jsonl
 chengcheng/chengcheng.db
 chengcheng/chengcheng.db-shm
 chengcheng/chengcheng.db-wal
-chengcheng/generated_media/
 
 # 系统文件
 .DS_Store
@@ -21,3 +20,8 @@ Thumbs.db
 
 # 临时测试文件
 server_test_*.py
+
+# 开发调试产物
+chengcheng/.dev/
+chengcheng/test_*.db*
+chengcheng/generated_media/

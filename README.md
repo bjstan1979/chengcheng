@@ -21,7 +21,7 @@
 ├── config.json              # 配置文件（LLM、人格路径、端口、日志）
 ├── chengcheng/              # 橙橙核心
 │   ├── server.py            # 后端（http.server, 127.0.0.1:8899 → deepseek-v4-pro）
-│   ├── speech.py            # 浏览器录音转文字 + MiniMax 文字转语音适配
+│   ├── speech.py            # MiniMax mmx CLI 文字转语音适配
 │   ├── index.html           # 前端原型
 │   ├── persona.md           # 橙橙的"灵魂"（system prompt，人格唯一定义）
 │   ├── mascot.jpg           # 吉祥物形象
@@ -37,21 +37,43 @@
 ## 运行
 
 ```bash
-python3 -m pip install -r requirements.txt
-# 系统还需要 ffmpeg；文字转语音需完成 mmx auth login，并确保 mmx 在 PATH 中
 cd chengcheng
+# 需要先完成 mmx auth login，并确保 mmx 在 PATH 中
 python3 server.py
 # 浏览器打开 http://localhost:8899
 ```
 
-后端从项目根的 `config.json` 读取配置（LLM、语音、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。中文语音转文字在支持 `MediaRecorder` 的手机浏览器中使用单一录音通道：前端通过本地音量检测判断孩子说完，将这一轮音频作为一次性请求交给后端，后端通过 `ffmpeg` 内存管道转换后调用 Google 语音识别；只有浏览器不支持录音时才退回 Web Speech API。这样可避免 iPhone Chrome/WebKit 连续会话中两套麦克风 API 争用。录音不会写入文件、数据库或日志，响应结束后即丢弃；服务日志只记录音频字节数和识别文字长度。可通过 `speech.transcription_enabled=false` 关闭后端转写。文字转语音仍由后端调用 `mmx speech generate` 并通过 `/dev/stdout` 以内存方式接收。
+### 开发调试环境
+
+开发时使用带 PID 和端口检查的入口。`--dev` 模式会在每次页面请求时重新读取 `index.html` 和 `tokens.css`，修改前端文件后不需要重启服务。
+
+```bash
+cd chengcheng
+./dev-server.sh
+# 另一个终端停止服务
+./stop-dev-server.sh
+```
+
+可通过环境变量指定端口和测试账号，不把密码写进脚本：
+
+```bash
+CHENGCHENG_PORT=8900 ./dev-server.sh
+CHENGCHENG_TEST_CHILD=Jin \
+CHENGCHENG_TEST_ACCESS_CODE=123456 \
+CHENGCHENG_BASE_URL=http://127.0.0.1:8900 \
+python3 tests/test_choice_ui.py
+```
+
+Playwright 测试使用固定的“积水侦探” choice 数据，验证四个选项都出现且文字区域足够宽；截图写入 `.dev/artifacts/`，不会污染源码目录。涉及页面布局、CSS、交互或其他用户可见问题时，调试流程必须使用真实浏览器 Playwright 截图验证，并使用 mmx CLI 的 vision 工具复核实际页面视觉结果，不能只依赖静态检查或 DOM 推断。
+
+后端从项目根的 `config.json` 读取配置（LLM、mmx 音色、人格路径、端口、日志路径），路径相对解析，项目挪到任何机器都能跑。中文语音转文字由 Chrome Web Speech API 在浏览器完成，原始录音不进入橙橙后端；文字转语音由后端调用 `mmx speech generate` 并通过 `/dev/stdout` 以内存方式接收，音频只在内存中返回，不写入数据库或文件。
 
 ## 配置 (config.json)
 
 ```json
 {
   "llm": { "base_url": "...", "api_key": "...", "model": "..." },
-  "speech": { "enabled": true, "command": "mmx", "voice": "Chinese (Mandarin)_Cute_Spirit", "model": "speech-2.8-hd", "transcription_enabled": true, "ffmpeg_command": "ffmpeg", "transcription_language": "zh-CN" },
+  "speech": { "enabled": true, "command": "mmx", "voice": "Chinese (Mandarin)_Cute_Spirit", "model": "speech-2.8-hd" },
   "persona_path": "chengcheng/persona.md",
   "server": { "host": "127.0.0.1", "port": 8899 },
   "quest_log": "chengcheng/quest_generation_log.jsonl"
