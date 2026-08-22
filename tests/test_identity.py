@@ -4,6 +4,7 @@ import http.client
 import importlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import tempfile
@@ -55,6 +56,41 @@ def drop_post_v7_tables(conn):
     conn.execute(
         "DELETE FROM schema_migrations WHERE version IN (8, 9, 10, 11, 12, 13, 14)"
     )
+
+
+MESSAGE_TIME_TAG_RE = re.compile(r"^\[\d{2}-\d{2} \d{2}:\d{2}\] ")
+
+
+class SuccessfulFakeResponse:
+    """Minimal successful response contract used by the retry-aware LLM client."""
+
+    status_code = 200
+
+
+def strip_message_time_tags(messages):
+    normalized = []
+    for message in messages:
+        copy = dict(message)
+        content = copy.get("content")
+        if isinstance(content, str):
+            copy["content"] = MESSAGE_TIME_TAG_RE.sub("", content, count=1)
+        normalized.append(copy)
+    return normalized
+
+
+def assert_timestamped_messages(test_case, expected, actual):
+    """Assert persisted user/assistant text carries a time tag, then compare payloads."""
+
+    test_case.assertEqual(len(expected), len(actual))
+    for expected_message, actual_message in zip(expected, actual):
+        content = expected_message.get("content")
+        if (
+            expected_message.get("role") in ("user", "assistant")
+            and isinstance(content, str)
+            and content
+        ):
+            test_case.assertRegex(actual_message.get("content", ""), MESSAGE_TIME_TAG_RE)
+    test_case.assertEqual(expected, strip_message_time_tags(actual))
 
 
 class IdentityStoreTests(unittest.TestCase):
@@ -208,7 +244,8 @@ class IdentityStoreTests(unittest.TestCase):
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
-        self.assertEqual(
+        assert_timestamped_messages(
+            self,
             [
                 {"role": "user", "content": "重启前问题"},
                 {"role": "assistant", "content": "重启前回答"},
@@ -268,7 +305,8 @@ class IdentityStoreTests(unittest.TestCase):
 
         migrated = IdentityStore(self.db_path, scrypt_n=2**10)
         self.assertEqual(SCHEMA_VERSION, migrated.schema_version())
-        self.assertEqual(
+        assert_timestamped_messages(
+            self,
             [
                 {"role": "user", "content": "旧问题"},
                 {"role": "assistant", "content": "旧回答"},
@@ -383,7 +421,11 @@ class IdentityStoreTests(unittest.TestCase):
             age=9,
         )
         self.assertEqual("9-12", updated["age_band"])
-        self.assertEqual(9, self.store.list_children(parent.household_id)[0]["age"])
+        children_by_id = {
+            child["child_id"]: child
+            for child in self.store.list_children(parent.household_id)
+        }
+        self.assertEqual(9, children_by_id[younger["child_id"]]["age"])
         for invalid_age in (5, 13, "七岁"):
             with self.assertRaises(ValidationError):
                 self.store.create_child(
@@ -543,9 +585,15 @@ class IdentityStoreTests(unittest.TestCase):
 
         first_history = self.store.load_hot_context(first["child_id"], limit=20)
         self.assertEqual(20, len(first_history))
-        self.assertEqual("user-2", first_history[0]["content"])
-        self.assertEqual("assistant-11", first_history[-1]["content"])
+        self.assertRegex(first_history[0]["content"], MESSAGE_TIME_TAG_RE)
+        self.assertRegex(first_history[-1]["content"], MESSAGE_TIME_TAG_RE)
+        self.assertEqual("user-2", MESSAGE_TIME_TAG_RE.sub("", first_history[0]["content"]))
         self.assertEqual(
+            "assistant-11",
+            MESSAGE_TIME_TAG_RE.sub("", first_history[-1]["content"]),
+        )
+        assert_timestamped_messages(
+            self,
             [
                 {"role": "user", "content": "second-user"},
                 {"role": "assistant", "content": "second-assistant"},
@@ -594,10 +642,14 @@ class IdentityStoreTests(unittest.TestCase):
                 child["child_id"], trace, limit=20, turn_id="turn-image-1"
             ),
         )
-        self.assertEqual(trace, self.store.load_hot_context(child["child_id"]))
+        assert_timestamped_messages(
+            self, trace, self.store.load_hot_context(child["child_id"])
+        )
 
         reopened = IdentityStore(self.db_path, scrypt_n=2**10)
-        self.assertEqual(trace, reopened.load_hot_context(child["child_id"]))
+        assert_timestamped_messages(
+            self, trace, reopened.load_hot_context(child["child_id"])
+        )
         with reopened._connect() as conn:
             rows = conn.execute(
                 """
@@ -647,12 +699,15 @@ class IdentityStoreTests(unittest.TestCase):
             child["child_id"], trace, limit=5, turn_id="turn-search-1"
         )
         self.assertEqual(6, len(pruned))
-        self.assertEqual(trace, self.store.load_hot_context(child["child_id"], limit=5))
+        assert_timestamped_messages(
+            self, trace, self.store.load_hot_context(child["child_id"], limit=5)
+        )
 
         self.store.append_hot_context_turn(
             child["child_id"], "下一问", "下一答", limit=5
         )
-        self.assertEqual(
+        assert_timestamped_messages(
+            self,
             [
                 {"role": "user", "content": "下一问"},
                 {"role": "assistant", "content": "下一答"},
@@ -1122,7 +1177,7 @@ class IdentityHttpTests(unittest.TestCase):
 
         captured = {}
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def raise_for_status(self):
                 return None
 
@@ -1654,7 +1709,8 @@ class IdentityHttpTests(unittest.TestCase):
             self.assertEqual(200, status)
             self.assertEqual("reply-1", payload["reply"])
             self.assertEqual("测试来源", payload["sources"][0]["title"])
-            self.assertEqual(
+            assert_timestamped_messages(
+                self,
                 [{"role": "user", "content": "first-child-message"}],
                 captured_histories[-1],
             )
@@ -1672,7 +1728,8 @@ class IdentityHttpTests(unittest.TestCase):
             self.assertEqual(200, status)
             self.assertEqual("reply-2", payload["reply"])
             self.assertEqual([], payload["sources"])
-            self.assertEqual(
+            assert_timestamped_messages(
+                self,
                 [
                     {"role": "user", "content": "first-child-message"},
                     {
@@ -1708,7 +1765,8 @@ class IdentityHttpTests(unittest.TestCase):
             )
             self.assertEqual(200, status)
             self.assertEqual("reply-3", payload["reply"])
-            self.assertEqual(
+            assert_timestamped_messages(
+                self,
                 [{"role": "user", "content": "second-child-message"}],
                 captured_histories[-1],
             )
@@ -1784,7 +1842,7 @@ class IdentityHttpTests(unittest.TestCase):
         ]
         request_payloads = []
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -2294,7 +2352,7 @@ class IdentityHttpTests(unittest.TestCase):
         store = self.server_module.get_identity_store()
         child_id = self.create_memory_child("三块编辑")
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -2516,7 +2574,7 @@ class IdentityHttpTests(unittest.TestCase):
         ]
         payloads = []
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -2568,7 +2626,7 @@ class IdentityHttpTests(unittest.TestCase):
         store = self.server_module.get_identity_store()
         child_id = self.create_memory_child("整理重试")
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -2653,7 +2711,7 @@ class IdentityHttpTests(unittest.TestCase):
             {"source": "孩子: 我今天学会了系鞋带。\n橙橙: 真了不起，我看见你练习了好久。"},
         )
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def raise_for_status(self):
                 return None
 
@@ -2893,7 +2951,7 @@ class IdentityHttpTests(unittest.TestCase):
         ]
         request_payloads = []
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -2987,7 +3045,7 @@ class IdentityHttpTests(unittest.TestCase):
         ]
         payloads = []
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -3077,7 +3135,7 @@ class IdentityHttpTests(unittest.TestCase):
         ]
         payloads = []
 
-        class FakeResponse:
+        class FakeResponse(SuccessfulFakeResponse):
             def __init__(self, payload):
                 self.payload = payload
 
@@ -3169,10 +3227,13 @@ class IdentityHttpTests(unittest.TestCase):
 
         self.assertEqual(200, status)
         self.assertEqual("legacy-reply", payload["reply"])
+        actual_history = captured_histories[-1]
+        self.assertEqual("legacy-history", actual_history[0]["content"])
+        self.assertRegex(actual_history[1]["content"], MESSAGE_TIME_TAG_RE)
         self.assertEqual(
             [
                 {"role": "user", "content": "legacy-history"},
                 {"role": "user", "content": "current-message\n\n孩子刚刚上传了一张图片，图片识别结果如下：\n图片里有一颗蓝色星球"},
             ],
-            captured_histories[-1],
+            strip_message_time_tags(actual_history),
         )

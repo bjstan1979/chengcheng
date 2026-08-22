@@ -46,6 +46,17 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("家长可以看到这些长期重要记忆", self.html)
         self.assertIn("最近聊天内容不会出现在家长的长期记忆清单里", self.html)
 
+    def test_child_login_lands_on_exploration_park_after_required_disclosure(self):
+        child_entry = self.html.split("async function enterChildApp", 1)[1].split(
+            "async function switchProfile", 1
+        )[0]
+        self.assertIn("if(!firstEntry) openPark('home')", child_entry)
+        self.assertIn("😊 去探索乐园", child_entry)
+        self.assertIn("fn:()=>openPark('home')", child_entry)
+        self.assertNotIn("setTimeout(home", child_entry)
+        self.assertIn("💬 和橙橙聊聊", self.html)
+        self.assertIn("onclick=\"launchParkChat('chat')\"", self.html)
+
     def test_parent_panel_reads_only_agent_memory_and_safety_endpoints(self):
         dashboard = self.html.split("async function showParentDashboard", 1)[1].split(
             "async function imageFilePayload", 1
