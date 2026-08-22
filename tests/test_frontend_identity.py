@@ -141,6 +141,68 @@ class FrontendIdentityContractTests(unittest.TestCase):
         self.assertIn("@media (prefers-reduced-motion:reduce)", self.html)
         self.assertIn("button:focus-visible,input:focus-visible", self.html)
 
+    def test_chat_workspace_has_a_distinct_header_and_separate_starter_prompts(self):
+        stage_markup = self.html.split('<div class="stage" id="stage">', 1)[1].split(
+            '<div class="input-area">', 1
+        )[0]
+        input_markup = self.html.split('<div class="input-area">', 1)[1].split(
+            '<section class="park-overlay"', 1
+        )[0]
+        for contract in (
+            'class="experience-bar"',
+            'id="experienceTitle"',
+            "AI 聊天角",
+            "返回乐园",
+            'id="starterPrompts"',
+            "不知道从哪里开始",
+        ):
+            self.assertIn(contract, stage_markup)
+        self.assertNotIn('id="starterPrompts"', input_markup)
+
+        workspace_css = self.html.split(
+            "/* ===== 聊天角与冒险页：与探索乐园统一的儿童工作台 ===== */",
+            1,
+        )[1].split("</style>", 1)[0]
+        self.assertIn("overflow-y:auto", workspace_css)
+        self.assertIn("calc(var(--space-app-header) + var(--space-lg))", workspace_css)
+        self.assertIn(".experience-bar {", workspace_css)
+        self.assertIn(".starter-prompts {", workspace_css)
+
+    def test_normal_chat_reply_does_not_add_a_distracting_home_bar(self):
+        user_say = self.html.split("async function userSay", 1)[1].split(
+            "/* ============ 动态冒险任务播放器", 1
+        )[0]
+        self.assertNotIn("回到主页", user_say)
+        self.assertIn("memoryEvents:Array.isArray(d.memory_events)", user_say)
+
+    def test_adventure_workspace_updates_its_real_route_and_step(self):
+        start_quest = self.html.split("async function startQuest(){", 1)[1].split(
+            "function showCategoryQuests", 1
+        )[0]
+        render_step = self.html.split("function renderQuestStep(step){", 1)[1].split(
+            "async function advanceQuest", 1
+        )[0]
+        home = self.html.split("function home(){", 1)[1].split(
+            "function poke", 1
+        )[0]
+        self.assertIn('id="questTurn"', self.html)
+        self.assertIn("setExperienceMode('quest'", start_quest)
+        self.assertIn("QUEST_STEP_LABELS[step.type]", render_step)
+        self.assertIn("第 ${questStepIndex+1} 站", render_step)
+        self.assertIn("setExperienceMode('chat'", home)
+        self.assertIn(".choices>.feed-area,.choices>.quest-input-area", self.html)
+        self.assertIn("body:not(.quest-mode) .quest-world { display:none; }", self.html)
+        workspace_css = self.html.split(
+            "/* ===== 聊天角与冒险页：与探索乐园统一的儿童工作台 ===== */",
+            1,
+        )[1].split("</style>", 1)[0]
+        quest_world_rule = workspace_css.split(".quest-world {", 1)[1].split(
+            "}", 1
+        )[0]
+        self.assertIn("position:relative", quest_world_rule)
+        self.assertNotIn("position:sticky", quest_world_rule)
+        self.assertNotIn("inset-block-start", quest_world_rule)
+
     def test_child_header_keeps_park_and_profile_controls_in_one_layout_flow(self):
         header = self.html.split('<header class="app-header"', 1)[1].split(
             "</header>", 1
