@@ -1624,6 +1624,7 @@ class IdentityStore:
         display_name: str,
         avatar: str,
         age: int | None = None,
+        access_code: str | None = None,
         change_avatar_image: bool = False,
         avatar_image: bytes | None = None,
         avatar_image_mime: str | None = None,
@@ -1633,6 +1634,13 @@ class IdentityStore:
         name = self._clean_text(display_name, field="child display name", minimum=1, maximum=24)
         avatar_value = self._clean_text(avatar or "🙂", field="avatar", minimum=1, maximum=16)
         age_value = self._validate_child_age(age)
+        code_hash = None
+        code_salt = None
+        if access_code is not None:
+            code = str(access_code or "")
+            if not _CHILD_CODE_RE.fullmatch(code):
+                raise ValidationError("child access code must contain 4-12 digits")
+            code_hash, code_salt = self._new_secret_hash(code)
         if change_avatar_image:
             image_value, image_mime = self._validate_avatar_image(
                 avatar_image, avatar_image_mime
@@ -1667,6 +1675,20 @@ class IdentityStore:
                     WHERE id = ?
                     """,
                     (name, avatar_value, age_value, now, child_id),
+                )
+            if code_hash is not None and code_salt is not None:
+                conn.execute(
+                    """
+                    UPDATE child_profiles
+                    SET access_code_hash = ?, access_code_salt = ?,
+                        failed_attempts = 0, locked_until = NULL, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (code_hash, code_salt, now, child_id),
+                )
+                conn.execute(
+                    "DELETE FROM auth_sessions WHERE role = 'child' AND child_id = ?",
+                    (child_id,),
                 )
             row = conn.execute(
                 """

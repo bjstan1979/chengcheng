@@ -3014,6 +3014,9 @@ class H(BaseHTTPRequestHandler):
                     display_name=body.get('display_name', ''),
                     avatar=body.get('avatar', '🙂'),
                     age=body.get('age'),
+                    access_code=(
+                        body.get('access_code') if 'access_code' in body else None
+                    ),
                     change_avatar_image=image_provided or remove_image,
                     avatar_image=avatar_image,
                     avatar_image_mime=avatar_image_mime,

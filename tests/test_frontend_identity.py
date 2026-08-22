@@ -134,6 +134,28 @@ class FrontendIdentityContractTests(unittest.TestCase):
         ):
             self.assertIn(contract, self.html)
 
+    def test_parent_can_optionally_reset_child_login_password_while_editing(self):
+        edit_flow = self.html.split("function beginEditChild", 1)[1].split(
+            "async function saveChildProfile", 1
+        )[0]
+        save_flow = self.html.split("async function saveChildProfile", 1)[1].split(
+            "async function loadParentMemories", 1
+        )[0]
+        for contract in (
+            'id="childCodeLabel"',
+            'id="childCodeHint"',
+            "新登录密码（可选）",
+            "留空则保留原密码",
+            "退出孩子现有登录",
+            "document.getElementById('newChildCode').value=''",
+            "document.getElementById('newChildCode').required=false",
+            "document.getElementById('childCodeField').hidden=false",
+        ):
+            self.assertIn(contract, self.html if contract.startswith('id=') else edit_flow)
+        self.assertIn("const accessCode=document.getElementById('newChildCode').value.trim()", save_flow)
+        self.assertIn("if(accessCode) body.access_code=accessCode", save_flow)
+        self.assertIn("body.access_code=accessCode", save_flow)
+
     def test_minor_protection_ui_collects_age_and_shows_daily_usage(self):
         for contract in (
             'id="newChildAge"',

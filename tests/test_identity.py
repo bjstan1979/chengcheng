@@ -435,6 +435,81 @@ class IdentityStoreTests(unittest.TestCase):
                     age=invalid_age,
                 )
 
+    def test_parent_can_reset_child_access_code_and_revoke_child_sessions(self):
+        _, parent = self._parent()
+        child = self.store.create_child(
+            parent,
+            display_name="需要改密码",
+            access_code="123456",
+            avatar="🔑",
+            age=9,
+        )
+        child_token = self.store.login_child(child["child_id"], "123456")
+        with self.store._connect() as conn:
+            before = conn.execute(
+                """
+                SELECT access_code_hash, access_code_salt
+                FROM child_profiles WHERE id = ?
+                """,
+                (child["child_id"],),
+            ).fetchone()
+
+        self.store.update_child(
+            parent,
+            child["child_id"],
+            display_name="需要改密码",
+            avatar="🔑",
+            age=9,
+        )
+        self.assertIsNotNone(self.store.authenticate(child_token))
+
+        self.store.update_child(
+            parent,
+            child["child_id"],
+            display_name="需要改密码",
+            avatar="🔑",
+            age=9,
+            access_code="654321",
+        )
+        self.assertIsNone(self.store.authenticate(child_token))
+        with self.store._connect() as conn:
+            after = conn.execute(
+                """
+                SELECT access_code_hash, access_code_salt,
+                       failed_attempts, locked_until
+                FROM child_profiles WHERE id = ?
+                """,
+                (child["child_id"],),
+            ).fetchone()
+        self.assertNotEqual(bytes(before["access_code_hash"]), bytes(after["access_code_hash"]))
+        self.assertNotEqual(bytes(before["access_code_salt"]), bytes(after["access_code_salt"]))
+        self.assertNotEqual(b"654321", bytes(after["access_code_hash"]))
+        self.assertEqual(0, after["failed_attempts"])
+        self.assertIsNone(after["locked_until"])
+
+        with self.assertRaises(AuthenticationError):
+            self.store.login_child(child["child_id"], "123456")
+        new_token = self.store.login_child(child["child_id"], "654321")
+        self.assertEqual(
+            child["child_id"], self.store.authenticate(new_token).child_id
+        )
+
+        for invalid_code in ("", "123", "1234567890123", "abcd"):
+            with self.assertRaises(ValidationError):
+                self.store.update_child(
+                    parent,
+                    child["child_id"],
+                    display_name="需要改密码",
+                    avatar="🔑",
+                    age=9,
+                    access_code=invalid_code,
+                )
+        self.assertIsNotNone(
+            self.store.authenticate(
+                self.store.login_child(child["child_id"], "654321")
+            )
+        )
+
     def test_version_thirteen_database_adds_minor_protection_schema(self):
         _, parent = self._parent()
         child = self.store.create_child(
@@ -1166,6 +1241,64 @@ class IdentityHttpTests(unittest.TestCase):
         else:
             os.environ["CHENGCHENG_CONFIG_PATH"] = cls.previous_config
         cls.tempdir.cleanup()
+
+    def test_parent_can_reset_child_access_code_over_http(self):
+        _, child, parent_cookie, child_cookie = self.create_authenticated_child(
+            "HTTP 改密码", "314159", age=10
+        )
+        update_body = {
+            "child_id": child["child_id"],
+            "display_name": child["display_name"],
+            "avatar": child["avatar"],
+            "age": 10,
+        }
+
+        status, _, _ = self.request(
+            "POST", "/api/identity/children/update", update_body, parent_cookie
+        )
+        self.assertEqual(200, status)
+        status, payload, _ = self.request(
+            "GET", "/api/identity/me", cookie=child_cookie
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(child["child_id"], payload["identity"]["child_id"])
+
+        status, _, _ = self.request(
+            "POST",
+            "/api/identity/children/update",
+            {**update_body, "access_code": "271828"},
+            parent_cookie,
+        )
+        self.assertEqual(200, status)
+        status, payload, _ = self.request(
+            "GET", "/api/identity/me", cookie=child_cookie
+        )
+        self.assertEqual(401, status)
+        self.assertEqual("invalid_credentials", payload["error"])
+
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/child/login",
+            {"child_id": child["child_id"], "access_code": "314159"},
+        )
+        self.assertEqual(401, status)
+        self.assertEqual("invalid_credentials", payload["error"])
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/child/login",
+            {"child_id": child["child_id"], "access_code": "271828"},
+        )
+        self.assertEqual(200, status)
+        self.assertEqual(child["child_id"], payload["identity"]["child_id"])
+
+        status, payload, _ = self.request(
+            "POST",
+            "/api/identity/children/update",
+            {**update_body, "access_code": "12ab"},
+            parent_cookie,
+        )
+        self.assertEqual(400, status)
+        self.assertIn("child access code", payload["error"])
 
     def test_current_time_context_is_dynamic_and_llm_receives_it_separately(self):
         fixed = datetime.datetime(2026, 8, 11, 23, 45)
@@ -2603,7 +2736,7 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertEqual("球球这个名字我记住啦。", reply)
         self.assertEqual(2, len(payloads))
         reflection_request = payloads[1]
-        self.assertIn("你是橙橙", reflection_request["messages"][0]["content"])
+        self.assertIn("你叫橙橙", reflection_request["messages"][0]["content"])
         self.assertIn("记忆存在的根基", reflection_request["messages"][0]["content"])
         self.assertIn("<memory_blocks>", reflection_request["messages"][1]["content"])
         self.assertIn(

@@ -1117,7 +1117,7 @@ async function showParentDashboard(){
               <div class="avatar-upload"><strong>头像照片</strong><label class="file-picker-label"><input id="newChildImage" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onchange="handleAvatarFileChange(event)"><span>选择照片</span></label><div class="upload-note" id="avatarUploadNote">支持 JPG、PNG、WebP、GIF，文件最大 500K。不上传时使用备用表情。</div><button class="ui-btn quiet" type="button" onclick="clearAvatarSelection()">清除已选照片</button></div>
             </div>
             <label class="remove-image-option" id="removeImageOption"><input id="removeChildImage" type="checkbox" onchange="updateAvatarPreviewForRemoval()">移除现有照片，改用备用表情</label>
-            <label class="field" id="childCodeField">数字访问码<input id="newChildCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required></label>
+            <label class="field" id="childCodeField"><span id="childCodeLabel">孩子登录密码（数字访问码）</span><input id="newChildCode" type="password" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="new-password" required><small class="upload-note" id="childCodeHint">设置 4–12 位数字，孩子登录时使用。</small></label>
             <div class="action-row"><button class="ui-btn primary" id="saveChildButton" type="submit">创建档案</button><button class="ui-btn quiet" id="cancelEditButton" type="button" onclick="cancelChildEdit()" hidden>取消编辑</button></div>
           </form><div class="identity-error" id="identityError" role="alert"></div>
           <div class="action-row"><button class="ui-btn quiet" onclick="switchProfile()">退出并切换使用者</button></div>
@@ -1335,8 +1335,11 @@ function beginEditChild(childId){
    document.getElementById('newChildAge').value=child.age||'';
    document.getElementById('newChildAvatar').value=child.avatar||'🙂';
   document.getElementById('newChildImage').value='';
+  document.getElementById('newChildCode').value='';
   document.getElementById('newChildCode').required=false;
-  document.getElementById('childCodeField').hidden=true;
+  document.getElementById('childCodeField').hidden=false;
+  document.getElementById('childCodeLabel').textContent='新登录密码（可选）';
+  document.getElementById('childCodeHint').textContent='留空则保留原密码；填写 4–12 位数字会重置密码，并退出孩子现有登录。';
   document.getElementById('saveChildButton').textContent='保存修改';
   document.getElementById('cancelEditButton').hidden=false;
   document.getElementById('removeImageOption').classList.toggle('show',child.has_avatar_image);
@@ -1356,6 +1359,8 @@ function cancelChildEdit(){
    document.getElementById('newChildAge').value='';
    document.getElementById('newChildCode').required=true;
   document.getElementById('childCodeField').hidden=false;
+  document.getElementById('childCodeLabel').textContent='孩子登录密码（数字访问码）';
+  document.getElementById('childCodeHint').textContent='设置 4–12 位数字，孩子登录时使用。';
   document.getElementById('saveChildButton').textContent='创建档案';
   document.getElementById('cancelEditButton').hidden=true;
   document.getElementById('removeImageOption').classList.remove('show');
@@ -1379,12 +1384,14 @@ async function saveChildProfile(event){
     const imageInput=document.getElementById('newChildImage');
     const file=imageInput.files&&imageInput.files[0];
     if(file) Object.assign(body,await imageFilePayload(file));
+    const accessCode=document.getElementById('newChildCode').value.trim();
     if(editingChildId){
       body.child_id=editingChildId;
       body.remove_avatar_image=document.getElementById('removeChildImage').checked;
+      if(accessCode) body.access_code=accessCode;
       await requestJson('/api/identity/children/update',{method:'POST',body});
     }else{
-      body.access_code=document.getElementById('newChildCode').value;
+      body.access_code=accessCode;
       await requestJson('/api/identity/children',{method:'POST',body});
     }
     resetAvatarPreviewUrl();
