@@ -25,3 +25,14 @@ server_test_*.py
 chengcheng/.dev/
 chengcheng/test_*.db*
 chengcheng/generated_media/
+
+# 数据库与密钥——永不提交
+*.db
+*.db-shm
+*.db-wal
+*.db.backup_*
+**/backups/
+*.safety-key
+chengcheng/.pi/
+.hallmark/
+*.bak*
